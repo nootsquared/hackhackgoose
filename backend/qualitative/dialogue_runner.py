@@ -32,6 +32,9 @@ _PROMPT_PATH = os.path.join(
 
 AnyYield = TurnEvent | MonitorEvent | StageEvent
 
+# Temporary: upper bound on dialogue length for quick local testing. Set to None to disable.
+_TEST_MAX_TURNS_CAP: int | None = 2
+
 _NO_MEMORY = "(conversation just started)"
 _NO_VARIANT = "(no specific strategy variant — respond naturally)"
 
@@ -93,6 +96,13 @@ def _build_messages(actor: Actor, turns: list[DialogueTurn]) -> list[dict]:
     return messages
 
 
+def _effective_max_turns(spec: ScenarioSpec) -> int:
+    m = spec.max_turns
+    if _TEST_MAX_TURNS_CAP is not None:
+        m = min(m, _TEST_MAX_TURNS_CAP)
+    return m
+
+
 def run_dialogue(
     spec: ScenarioSpec,
     attempt_id: int,
@@ -121,17 +131,18 @@ def run_dialogue(
     goal_reached = False
     turn_id = 0
     working_memory = ""
+    max_turns_limit = _effective_max_turns(spec)
 
     yield StageEvent(
         stage="dialogue_start",
-        message=f"Attempt {attempt_id}: {len(spec.actors)} actors, max {spec.max_turns} turns.",
+        message=f"Attempt {attempt_id}: {len(spec.actors)} actors, max {max_turns_limit} turns.",
         attempt_id=attempt_id,
         variant_id=variant_id,
     )
 
     actor_cycle = _make_cycle(spec.actors)
 
-    while turn_id < spec.max_turns and not goal_reached:
+    while turn_id < max_turns_limit and not goal_reached:
         actor = next(actor_cycle)
 
         # Refresh working memory before each turn if a callback is provided

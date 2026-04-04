@@ -5,6 +5,7 @@ import {
   Lexend,
 } from "next/font/google";
 import "./globals.css";
+import { Providers } from "@/components/Providers";
 
 const plusJakarta = Plus_Jakarta_Sans({
   variable: "--font-headline",
@@ -47,7 +48,7 @@ export default function RootLayout({
         />
       </head>
       <body suppressHydrationWarning className="min-h-full flex flex-col bg-surface text-on-surface font-[family-name:var(--font-body)]">
-        {children}
+        <Providers>{children}</Providers>
       </body>
     </html>
   );

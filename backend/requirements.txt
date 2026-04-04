@@ -6,3 +6,4 @@ requests
 fastapi
 uvicorn[standard]
 pytest
+psycopg2-binary

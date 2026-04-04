@@ -1,696 +1,508 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useRef, useState, useCallback, useEffect } from "react";
+import { motion, AnimatePresence } from "framer-motion";
+import dynamic from "next/dynamic";
+import TopNav from "@/components/TopNav";
 import styles from "./styles.module.css";
+import { useSimulation } from "@/lib/SimulationContext";
+import type { UploadedFile } from "@/lib/SimulationContext";
+import type { GraphNode, GraphEdge, GraphCluster } from "@/components/SimulateGraph3D";
 
-const API_BASE =
-  process.env.NEXT_PUBLIC_QUAL_API_BASE ?? "http://127.0.0.1:8000";
+const SimulateGraph2D = dynamic(
+  () => import("@/components/SimulateGraph2D"),
+  { ssr: false, loading: () => <div style={{ flex: 1, background: "#0A0907" }} /> },
+);
 
-// ── Types ──────────────────────────────────────────────────────────────────
+// ── Grouped terminal ──────────────────────────────────────────────────────
 
-type RunStatus = "idle" | "running" | "done" | "error";
+import type { TermLine } from "@/lib/SimulationContext";
 
-interface ChatMsg {
-  kind: "msg";
-  id: number;
-  speaker: string;
-  text: string;
-  ts: number;
-}
+type TermGroup =
+  | { type: "turn"; speaker: string; lines: TermLine[]; ts: number }
+  | { type: "system"; line: TermLine };
 
-interface SysItem {
-  kind: "sys";
-  id: number;
-  type: "stage" | "monitor" | "failed" | "synthesis" | "error" | "info";
-  text: string;
-  confidence?: number;
-  reached?: boolean;
-  ts: number;
-}
-
-type FeedItem = ChatMsg | SysItem;
-
-interface MCTSNodeData {
-  id: string;
-  depth: number;
-  summary: string;
-  score?: number;
-  floor?: number;
-  pSuccess?: number;
-  pruned?: boolean;
-  hasChildren?: boolean;
-}
-
-// ── Agent colour palette ───────────────────────────────────────────────────
-
-const PALETTE = [
-  { accent: "#60a5fa", dim: "rgba(96,165,250,0.12)" },
-  { accent: "#a78bfa", dim: "rgba(167,139,250,0.12)" },
-  { accent: "#34d399", dim: "rgba(52,211,153,0.12)" },
-  { accent: "#fbbf24", dim: "rgba(251,191,36,0.12)" },
-  { accent: "#f472b6", dim: "rgba(244,114,182,0.12)" },
-  { accent: "#22d3ee", dim: "rgba(34,211,238,0.12)" },
-  { accent: "#86efac", dim: "rgba(134,239,172,0.12)" },
-  { accent: "#fb923c", dim: "rgba(251,146,60,0.12)" },
-];
-
-function agentPalette(name: string, roster: string[]) {
-  const idx = roster.indexOf(name);
-  return PALETTE[Math.max(0, idx) % PALETTE.length];
-}
-
-function initials(name: string) {
-  return name
-    .split(/\s+/)
-    .slice(0, 2)
-    .map((w) => w[0])
-    .join("")
-    .toUpperCase();
-}
-
-function scoreColorClass(score: number) {
-  if (score >= 0.65) return styles.scoreBarEmerald;
-  if (score >= 0.38) return styles.scoreBarAmber;
-  return styles.scoreBarRose;
-}
-
-function scoreTextColor(score: number) {
-  if (score >= 0.65) return "#34d399";
-  if (score >= 0.38) return "#fbbf24";
-  return "#f87171";
-}
-
-// ── Sub-components ─────────────────────────────────────────────────────────
-
-function StatusChip({ label, status }: { label: string; status: RunStatus }) {
-  const cls = {
-    idle: styles.chipIdle,
-    running: styles.chipRunning,
-    done: styles.chipDone,
-    error: styles.chipError,
-  }[status];
-
-  return (
-    <div className={`${styles.chip} ${cls}`}>
-      <span
-        className={`${styles.chipDot} ${status === "running" ? styles.chipDotPulse : ""}`}
-      />
-      {label}
-      {status === "done" ? " · ✓" : status === "error" ? " · ✗" : ""}
-    </div>
-  );
-}
-
-function ScoreRow({
-  label,
-  value,
-  colorClass,
-  textColor,
-}: {
-  label: string;
-  value: number;
-  colorClass: string;
-  textColor: string;
-}) {
-  return (
-    <div className={styles.scoreRow}>
-      <span className={styles.scoreLabel}>{label}</span>
-      <div className={styles.scoreBar}>
-        <div
-          className={`${styles.scoreBarFill} ${colorClass}`}
-          style={{ width: `${value * 100}%` }}
-        />
-      </div>
-      <span className={styles.scoreValue} style={{ color: textColor }}>
-        {(value * 100).toFixed(0)}%
-      </span>
-    </div>
-  );
-}
-
-function NodeCard({ node }: { node: MCTSNodeData }) {
-  const hasScore = node.score !== undefined;
-  const cardCls = [
-    styles.nodeCard,
-    node.pruned ? styles.nodeCardPruned : "",
-    !node.pruned && hasScore && node.score! >= 0.55 ? styles.nodeCardGood : "",
-  ]
-    .filter(Boolean)
-    .join(" ");
-
-  return (
-    <div className={cardCls}>
-      <div className={styles.nodeHeader}>
-        <span className={styles.nodeDepthBadge}>D{node.depth}</span>
-        <span className={styles.nodeId}>{node.id.slice(0, 8)}</span>
-        {node.pruned && (
-          <span className={styles.nodePrunedBadge}>PRUNED</span>
-        )}
-        {node.hasChildren && !node.pruned && (
-          <span className={styles.nodeExpandedBadge}>EXPANDED</span>
-        )}
-      </div>
-
-      <div className={styles.nodeSummary}>
-        {node.summary.slice(0, 110)}
-        {node.summary.length > 110 ? "…" : ""}
-      </div>
-
-      {hasScore ? (
-        <div className={styles.nodeScores}>
-          <ScoreRow
-            label="EV"
-            value={node.score!}
-            colorClass={scoreColorClass(node.score!)}
-            textColor={scoreTextColor(node.score!)}
-          />
-          {node.floor !== undefined && (
-            <ScoreRow
-              label="Floor"
-              value={node.floor}
-              colorClass={scoreColorClass(node.floor)}
-              textColor={scoreTextColor(node.floor)}
-            />
-          )}
-          {node.pSuccess !== undefined && (
-            <ScoreRow
-              label="P(✓)"
-              value={node.pSuccess}
-              colorClass={styles.scoreBarViolet}
-              textColor="#a78bfa"
-            />
-          )}
-        </div>
-      ) : !node.pruned ? (
-        <div className={styles.waitingMsg} style={{ padding: "4px 0" }}>
-          <div className={styles.typingDots}>
-            <span />
-            <span />
-            <span />
-          </div>
-          <span style={{ fontSize: 11, color: "var(--text-dim)" }}>
-            Evaluating…
-          </span>
-        </div>
-      ) : null}
-    </div>
-  );
-}
-
-// ── Main page ──────────────────────────────────────────────────────────────
-
-export default function SimulatePage() {
-  // Form state
-  const [scenario, setScenario] = useState("");
-  const [goal, setGoal] = useState("");
-  const [budget, setBudget] = useState(6);
-
-  // Run status
-  const [overallStatus, setOverallStatus] = useState<RunStatus>("idle");
-  const [qualStatus, setQualStatus] = useState<RunStatus>("idle");
-  const [mctsStatus, setMctsStatus] = useState<RunStatus>("idle");
-
-  // Dialogue feed — interleaved messages + system events, chronological
-  const [feed, setFeed] = useState<FeedItem[]>([]);
-  const [agentRoster, setAgentRoster] = useState<string[]>([]);
-  const feedRef = useRef<HTMLDivElement>(null);
-
-  // MCTS state
-  const [nodes, setNodes] = useState<MCTSNodeData[]>([]);
-  const [recommendation, setRecommendation] = useState("");
-  const nodesRef = useRef<HTMLDivElement>(null);
-
-  // Refs for closure-safe done-checks
-  const qualDoneRef = useRef(false);
-  const mctsDoneRef = useRef(false);
-  const goalRef = useRef("");
-  const feedIdRef = useRef(0);
-
-  function nextId() {
-    return ++feedIdRef.current;
+function groupTermLines(lines: TermLine[]): TermGroup[] {
+  const groups: TermGroup[] = [];
+  for (const line of lines) {
+    if (line.type === "turn" && line.speaker) {
+      const last = groups[groups.length - 1];
+      if (last?.type === "turn" && last.speaker === line.speaker) {
+        last.lines.push(line);
+        last.ts = line.ts;
+      } else {
+        groups.push({ type: "turn", speaker: line.speaker, lines: [line], ts: line.ts });
+      }
+    } else {
+      groups.push({ type: "system", line });
+    }
   }
+  return groups;
+}
 
-  function scrollToBottom(ref: React.RefObject<HTMLDivElement | null>) {
-    setTimeout(() => {
-      if (ref.current) ref.current.scrollTop = ref.current.scrollHeight;
-    }, 40);
+// ── Helpers ───────────────────────────────────────────────────────────────
+
+function readFileAsText(file: File): Promise<string> {
+  return new Promise((res, rej) => {
+    const r = new FileReader();
+    r.onload  = () => res(r.result as string);
+    r.onerror = () => rej(r.error);
+    r.readAsText(file);
+  });
+}
+
+function fmt(b: number) {
+  if (b < 1024)    return `${b} B`;
+  if (b < 1048576) return `${(b / 1024).toFixed(1)} KB`;
+  return `${(b / 1048576).toFixed(1)} MB`;
+}
+
+function fileIcon(name: string) {
+  const ext = name.split(".").pop()?.toLowerCase() ?? "";
+  if (ext === "pdf")                             return "📄";
+  if (["md", "txt"].includes(ext))               return "📝";
+  if (["png", "jpg", "jpeg", "webp", "gif"].includes(ext)) return "🖼";
+  if (["csv", "xlsx"].includes(ext))             return "📊";
+  if (ext === "json")                            return "{}";
+  return "📎";
+}
+
+function fmtTs(ts: number) {
+  return new Date(ts).toLocaleTimeString("en-US", {
+    hour12: false, hour: "2-digit", minute: "2-digit", second: "2-digit",
+  });
+}
+
+// ── Graph helpers ─────────────────────────────────────────────────────────
+
+function buildGraph(
+  agentRoster:  string[],
+  stageHistory: { id: string; label: string }[],
+  agentTurns:   Map<string, { lastText: string; count: number; clusterId: string }>,
+  edges:        GraphEdge[],
+  synthIds:     Set<string>,
+): { nodes: GraphNode[]; edges: GraphEdge[]; clusters: GraphCluster[] } {
+  const nodes:    GraphNode[]    = [];
+  const clusters: GraphCluster[] = [];
+
+  for (const s of stageHistory) {
+    clusters.push({ id: s.id, label: s.label, type: "stage" });
+    nodes.push({ id: `stage-${s.id}`, type: "stage", label: s.label, clusterId: s.id });
   }
-
-  function pushFeed(item: FeedItem) {
-    setFeed((prev) => [...prev, item]);
-    scrollToBottom(feedRef);
-  }
-
-  function addMsg(speaker: string, text: string) {
-    setAgentRoster((prev) =>
-      prev.includes(speaker) ? prev : [...prev, speaker]
-    );
-    pushFeed({ kind: "msg", id: nextId(), speaker, text, ts: Date.now() });
-  }
-
-  function addSys(
-    type: SysItem["type"],
-    text: string,
-    extra?: Partial<Pick<SysItem, "confidence" | "reached">>
-  ) {
-    pushFeed({
-      kind: "sys",
-      id: nextId(),
-      type,
-      text,
-      ts: Date.now(),
-      ...extra,
+  for (const name of agentRoster) {
+    const info = agentTurns.get(name);
+    nodes.push({
+      id:        `agent-${name}`,
+      type:      synthIds.has(name) ? "synthesis" : "agent",
+      label:     name,
+      clusterId: info?.clusterId ?? "agents",
+      lastText:  info?.lastText,
+      turnCount: info?.count,
     });
   }
-
-  function markDone(which: "qual" | "mcts") {
-    if (which === "qual") qualDoneRef.current = true;
-    if (which === "mcts") mctsDoneRef.current = true;
-    const goalSet = goalRef.current.trim().length > 0;
-    if (qualDoneRef.current && (!goalSet || mctsDoneRef.current)) {
-      setOverallStatus("done");
-    }
+  if (agentRoster.length > 0 && !clusters.find(c => c.id === "agents")) {
+    clusters.push({ id: "agents", label: "Agents", type: "agents" });
   }
+  return { nodes, edges, clusters };
+}
 
-  // ── Start both runs ───────────────────────────────────────────────────
+// ── Page ──────────────────────────────────────────────────────────────────
 
-  function startSimulation() {
-    if (!scenario.trim()) return;
+export default function SimulatePage() {
+  const sim = useSimulation();
 
-    goalRef.current = goal;
-    qualDoneRef.current = false;
-    mctsDoneRef.current = false;
+  const [isDragging,    setDrag]   = useState(false);
+  const [geminiLoading, setGemini] = useState(false);
 
-    setOverallStatus("running");
-    setQualStatus("running");
-    setMctsStatus("idle");
-    setFeed([]);
-    setAgentRoster([]);
-    setNodes([]);
-    setRecommendation("");
+  const termRef     = useRef<HTMLDivElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
 
-    launchDialogue();
-    if (goal.trim()) {
-      setMctsStatus("running");
-      launchMcts();
-    }
-  }
+  // Derived graph data
+  const { nodes, edges: derivedEdges } = buildGraph(
+    sim.agentRoster,
+    sim.stageHistory,
+    sim.agentTurnsRef.current,
+    sim.graphEdges,
+    sim.synthIdsRef.current,
+  );
 
-  // ── Dialogue (qualitative) ────────────────────────────────────────────
+  // Auto-scroll terminal when new lines arrive
+  useEffect(() => {
+    if (termRef.current) termRef.current.scrollTop = termRef.current.scrollHeight;
+  }, [sim.termLines]);
 
-  async function launchDialogue() {
-    try {
-      const res = await fetch(`${API_BASE}/qualitative/runs`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ raw_text: scenario }),
-      });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const { run_id } = await res.json();
+  // ── File handling ─────────────────────────────────────────────────────
 
-      const es = new EventSource(
-        `${API_BASE}/qualitative/runs/${run_id}/stream`
-      );
-
-      es.onmessage = (e) => {
-        const ev = JSON.parse(e.data);
-
-        if (ev.event === "turn") {
-          addMsg(ev.speaker, ev.text);
-        } else if (ev.event === "stage") {
-          // Skip the generic dialogue_start and monitor check stage events
-          if (ev.stage !== "dialogue_start" && ev.stage !== "monitor") {
-            addSys("stage", ev.message);
-          }
-        } else if (ev.event === "monitor") {
-          addSys("monitor", ev.reason, {
-            confidence: ev.confidence,
-            reached: ev.reached,
+  const addFiles = useCallback(
+    async (list: FileList | File[]) => {
+      const results: UploadedFile[] = [];
+      for (const f of Array.from(list).slice(0, 10)) {
+        try {
+          results.push({
+            name:     f.name,
+            size:     f.size,
+            content:  await readFileAsText(f),
+            mimeType: f.type || "text/plain",
           });
-        } else if (ev.event === "attempt_failed") {
-          addSys("failed", ev.what_failed ?? "Attempt failed — retrying…");
-        } else if (ev.event === "synthesis") {
-          addSys("synthesis", ev.message);
-        } else if (ev.event === "complete") {
-          es.close();
-          setQualStatus("done");
-          markDone("qual");
-        }
-      };
-
-      es.onerror = () => {
-        es.close();
-        addSys("error", "Dialogue stream disconnected.");
-        setQualStatus("error");
-        setOverallStatus("error");
-      };
-    } catch (err) {
-      addSys(
-        "error",
-        err instanceof Error ? err.message : "Failed to start dialogue"
-      );
-      setQualStatus("error");
-      setOverallStatus("error");
-    }
-  }
-
-  // ── MCTS (strategy search) ────────────────────────────────────────────
-
-  async function launchMcts() {
-    try {
-      const res = await fetch(`${API_BASE}/runs`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ goal, seed: scenario, budget }),
+        } catch { /* skip unreadable files */ }
+      }
+      sim.setFiles(prev => {
+        const ex = new Set(prev.map(f => f.name));
+        return [...prev, ...results.filter(r => !ex.has(r.name))];
       });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const { run_id } = await res.json();
+    },
+    [sim],
+  );
 
-      const es = new EventSource(`${API_BASE}/runs/${run_id}/stream`);
+  const handleDrop = useCallback(
+    (e: React.DragEvent) => {
+      e.preventDefault();
+      setDrag(false);
+      if (e.dataTransfer.files.length) addFiles(e.dataTransfer.files);
+    },
+    [addFiles],
+  );
 
-      es.onmessage = (e) => {
-        const ev = JSON.parse(e.data);
+  const handleInput = useCallback(
+    (e: React.ChangeEvent<HTMLInputElement>) => {
+      if (e.target.files?.length) addFiles(e.target.files);
+      e.target.value = "";
+    },
+    [addFiles],
+  );
 
-        if (ev.event === "node_explored") {
-          setNodes((prev) => [
-            ...prev,
-            { id: ev.node_id, depth: ev.depth, summary: ev.strategy_summary },
-          ]);
-          scrollToBottom(nodesRef);
-        } else if (ev.event === "ensemble_complete") {
-          setNodes((prev) =>
-            prev.map((n) =>
-              n.id === ev.node_id
-                ? {
-                    ...n,
-                    score: ev.mean_score,
-                    floor: ev.floor_score,
-                    pSuccess: ev.p_success,
-                  }
-                : n
-            )
-          );
-        } else if (ev.event === "node_pruned") {
-          setNodes((prev) =>
-            prev.map((n) =>
-              n.id === ev.node_id ? { ...n, pruned: true } : n
-            )
-          );
-        } else if (ev.event === "mcts_expand") {
-          setNodes((prev) =>
-            prev.map((n) =>
-              n.id === ev.parent_node_id ? { ...n, hasChildren: true } : n
-            )
-          );
-        } else if (ev.event === "mcts_complete") {
-          es.close();
-          if (ev.recommendation) setRecommendation(ev.recommendation);
-          setMctsStatus("done");
-          markDone("mcts");
-        }
-      };
+  // ── Claude scenario generation ────────────────────────────────────────
 
-      es.onerror = () => {
-        es.close();
-        setMctsStatus("error");
-      };
+  const generateScenario = useCallback(async () => {
+    if (!sim.files.length) return;
+    setGemini(true);
+    try {
+      const res  = await fetch("/api/gemini", {
+        method:  "POST",
+        headers: { "Content-Type": "application/json" },
+        body:    JSON.stringify({
+          files: sim.files.map(f => ({
+            name:     f.name,
+            content:  f.content.slice(0, 8000),
+            mimeType: f.mimeType,
+          })),
+        }),
+      });
+      const data = await res.json();
+      sim.setScenario(data.scenario ?? `Error: ${data.error}`);
     } catch {
-      setMctsStatus("error");
+      sim.setScenario("Failed to reach Claude API. Check ANTHROPIC_API_KEY in .env.local.");
+    } finally {
+      setGemini(false);
     }
-  }
-
-  // ── Reset ─────────────────────────────────────────────────────────────
-
-  function reset() {
-    setOverallStatus("idle");
-    setQualStatus("idle");
-    setMctsStatus("idle");
-    setFeed([]);
-    setAgentRoster([]);
-    setNodes([]);
-    setRecommendation("");
-  }
-
-  // ── Derived ───────────────────────────────────────────────────────────
-
-  const isIdle = overallStatus === "idle";
-  const hasGoal = goal.trim().length > 0;
-  const msgCount = feed.filter((f) => f.kind === "msg").length;
+  }, [sim]);
 
   // ── Render ────────────────────────────────────────────────────────────
 
+  const termGroups = groupTermLines(sim.termLines);
+
   return (
     <div className={styles.app}>
-      {/* ── Header ── */}
-      <header className={styles.header}>
-        <div className={styles.brand}>
-          <div className={styles.brandMark}>S</div>
-          <span className={styles.brandName}>Strategos</span>
-          <span className={styles.brandSep} />
-          <span className={styles.brandSub}>Simulation Engine</span>
-        </div>
+      <TopNav />
 
-        {!isIdle && (
-          <div className={styles.headerRight}>
-            <div className={styles.statusChips}>
-              <StatusChip label="Dialogue" status={qualStatus} />
-              {hasGoal && (
-                <StatusChip label="Strategy" status={mctsStatus} />
+      <AnimatePresence mode="wait">
+
+        {/* ── IDLE ──────────────────────────────────────────────────── */}
+        {sim.phase === "idle" && (
+          <motion.div
+            key="idle"
+            className={styles.idleStage}
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0, scale: 0.96 }}
+            transition={{ duration: 0.3 }}
+          >
+            <div className={styles.idleCenter}>
+              <motion.p
+                className={styles.idleHeadline}
+                initial={{ y: 12, opacity: 0 }}
+                animate={{ y: 0, opacity: 1 }}
+                transition={{ delay: 0.05 }}
+              >
+                What should we simulate?
+              </motion.p>
+              <motion.p
+                className={styles.idleSub}
+                initial={{ y: 8, opacity: 0 }}
+                animate={{ y: 0, opacity: 1 }}
+                transition={{ delay: 0.1 }}
+              >
+                Upload documents, let Claude synthesize a scenario, then watch a live
+                multi-agent debate unfold.
+              </motion.p>
+
+              {/* Drop zone */}
+              <motion.div
+                className={`${styles.dropCard} ${isDragging ? styles.dragging : ""}`}
+                initial={{ y: 14, opacity: 0 }}
+                animate={{ y: 0, opacity: 1 }}
+                transition={{ delay: 0.14 }}
+                onDragOver={e => { e.preventDefault(); setDrag(true); }}
+                onDragLeave={() => setDrag(false)}
+                onDrop={handleDrop}
+              >
+                <div
+                  className={styles.dropZone}
+                  onClick={() => fileInputRef.current?.click()}
+                  role="button"
+                  tabIndex={0}
+                  onKeyDown={e => e.key === "Enter" && fileInputRef.current?.click()}
+                >
+                  <div className={styles.dropIcon}>
+                    <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                      <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+                      <polyline points="17 8 12 3 7 8"/>
+                      <line x1="12" y1="3" x2="12" y2="15"/>
+                    </svg>
+                  </div>
+                  <span className={styles.dropLabel}>
+                    {isDragging ? "Drop to add" : "Drop files or click to browse"}
+                  </span>
+                  <span className={styles.dropSub}>
+                    PDF · TXT · MD · JSON · CSV · images — up to 10 files
+                  </span>
+                </div>
+
+                {sim.files.length > 0 && (
+                  <div className={styles.fileList}>
+                    {sim.files.map(f => (
+                      <div key={f.name} className={styles.fileRow}>
+                        <div className={styles.fileIcon}>{fileIcon(f.name)}</div>
+                        <span className={styles.fileName}>{f.name}</span>
+                        <span className={styles.fileSize}>{fmt(f.size)}</span>
+                        <button
+                          className={styles.fileRemove}
+                          onClick={e => {
+                            e.stopPropagation();
+                            sim.setFiles(prev => prev.filter(x => x.name !== f.name));
+                          }}
+                        >
+                          ×
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </motion.div>
+
+              <input
+                ref={fileInputRef}
+                type="file"
+                multiple
+                accept=".pdf,.txt,.md,.json,.csv,.png,.jpg,.jpeg,.webp"
+                style={{ display: "none" }}
+                onChange={handleInput}
+              />
+
+              {/* Generated scenario */}
+              <AnimatePresence>
+                {(sim.scenario || geminiLoading) && (
+                  <motion.div
+                    className={styles.scenarioBlock}
+                    initial={{ height: 0, opacity: 0 }}
+                    animate={{ height: "auto", opacity: 1 }}
+                    exit={{ height: 0, opacity: 0 }}
+                    transition={{ duration: 0.28 }}
+                  >
+                    <span className={styles.scenarioLabel}>Generated Scenario</span>
+                    <textarea
+                      className={styles.scenarioTextarea}
+                      value={geminiLoading ? "Claude is reading your files…" : sim.scenario}
+                      onChange={e => sim.setScenario(e.target.value)}
+                      readOnly={geminiLoading}
+                      placeholder="Scenario will appear here…"
+                    />
+                  </motion.div>
+                )}
+              </AnimatePresence>
+
+              {/* Action buttons */}
+              <motion.div
+                className={styles.actionRow}
+                initial={{ y: 8, opacity: 0 }}
+                animate={{ y: 0, opacity: 1 }}
+                transition={{ delay: 0.18 }}
+              >
+                <button
+                  className={styles.btnClaude}
+                  onClick={generateScenario}
+                  disabled={sim.files.length === 0 || geminiLoading}
+                >
+                  {geminiLoading
+                    ? <><div className={styles.spinner} /> Generating…</>
+                    : <><ClaudeIcon /> Generate with Claude</>}
+                </button>
+
+                <button
+                  className={styles.btnRun}
+                  onClick={sim.startSimulation}
+                  disabled={!sim.scenario.trim() || geminiLoading}
+                >
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor">
+                    <polygon points="5,3 19,12 5,21"/>
+                  </svg>
+                  Run Simulation
+                </button>
+              </motion.div>
+
+              {/* Direct type */}
+              {!sim.scenario && (
+                <motion.p
+                  style={{ fontSize: "0.72rem", color: "var(--ink-soft)", textAlign: "center" }}
+                  initial={{ opacity: 0 }}
+                  animate={{ opacity: 1 }}
+                  transition={{ delay: 0.3 }}
+                >
+                  or{" "}
+                  <button
+                    style={{
+                      background: "none", border: "none", cursor: "pointer",
+                      fontSize: "inherit", color: "var(--gold)",
+                      textDecoration: "underline", padding: 0,
+                    }}
+                    onClick={() => sim.setScenario(" ")}
+                  >
+                    type a scenario directly
+                  </button>
+                </motion.p>
               )}
             </div>
-            <button className={styles.resetBtn} onClick={reset}>
-              ← New
-            </button>
-          </div>
+          </motion.div>
         )}
-      </header>
 
-      {/* ── Idle hero ── */}
-      {isIdle && (
-        <main className={styles.hero}>
-          <div className={styles.heroContent}>
-            <div className={styles.heroTitle}>
-              <h1>
-                What scenario would you
-                <br />
-                like to simulate?
-              </h1>
-              <p>
-                Describe any business, negotiation, or strategic situation. The
-                engine runs a live multi-agent dialogue and optional strategy
-                tree search — simultaneously.
-              </p>
-            </div>
-
-            <div className={styles.formGrid}>
-              <div className={styles.field}>
-                <label className={styles.fieldLabel}>
-                  Scenario Description
-                </label>
-                <textarea
-                  className={styles.fieldTextarea}
-                  rows={4}
-                  placeholder="e.g. A restaurant with a 3.2-star rating wants to become the top-rated spot in their city within 12 weeks. They have an $8k budget, 15 competitors, and strong foot traffic but mediocre online reviews…"
-                  value={scenario}
-                  onChange={(e) => setScenario(e.target.value)}
-                />
-              </div>
-
-              <div className={styles.formRow}>
-                <div className={styles.field}>
-                  <label className={styles.fieldLabel}>
-                    Strategic Objective
-                    <span className={styles.fieldOptional}>
-                      optional · enables strategy search
-                    </span>
-                  </label>
-                  <input
-                    className={styles.fieldInput}
-                    type="text"
-                    placeholder="Reach 4.5★ and #1 rank within 12 weeks"
-                    value={goal}
-                    onChange={(e) => setGoal(e.target.value)}
-                  />
-                </div>
-
-                {hasGoal && (
-                  <div className={styles.budgetField}>
-                    <label className={styles.fieldLabel}>Budget</label>
-                    <div className={styles.budgetRow}>
-                      <input
-                        type="range"
-                        className={styles.budgetSlider}
-                        min={2}
-                        max={20}
-                        value={budget}
-                        onChange={(e) => setBudget(Number(e.target.value))}
-                      />
-                      <span className={styles.budgetVal}>{budget}</span>
-                    </div>
-                  </div>
-                )}
-              </div>
-            </div>
-
-            <button
-              className={styles.runBtn}
-              onClick={startSimulation}
-              disabled={!scenario.trim()}
-            >
-              <span className={styles.runBtnIcon}>▶</span>
-              Run Simulation
-            </button>
-          </div>
-        </main>
-      )}
-
-      {/* ── Running / done output ── */}
-      {!isIdle && (
-        <div className={styles.outputWrapper}>
-          <div className={styles.contextBar}>
-            <span className={styles.contextText}>{scenario}</span>
-          </div>
-
-          <div
-            className={`${styles.outputGrid} ${hasGoal ? styles.outputGridSplit : styles.outputGridFull}`}
+        {/* ── ACTIVE ────────────────────────────────────────────────── */}
+        {sim.phase === "active" && (
+          <motion.div
+            key="active"
+            className={styles.activeStage}
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            transition={{ duration: 0.4 }}
           >
-            {/* ── Dialogue panel ── */}
-            <div
-              className={`${styles.panel} ${hasGoal ? styles.dialoguePanelBorder : ""}`}
-            >
-              <div className={styles.panelHeader}>
-                <span
-                  className={`${styles.panelIcon} ${styles.panelIconBlue}`}
-                >
-                  ◉
-                </span>
-                <span className={styles.panelTitle}>Agent Dialogue</span>
-                <span className={styles.panelCount}>
-                  {msgCount} {msgCount === 1 ? "turn" : "turns"}
-                </span>
-              </div>
-
-              <div className={styles.chatArea} ref={feedRef}>
-                {feed.length === 0 && qualStatus === "running" && (
-                  <div className={styles.waitingMsg}>
-                    <div className={styles.typingDots}>
-                      <span />
-                      <span />
-                      <span />
-                    </div>
-                    <span>Agents initializing…</span>
-                  </div>
-                )}
-
-                {feed.map((item) => {
-                  if (item.kind === "msg") {
-                    const pal = agentPalette(item.speaker, agentRoster);
-                    return (
-                      <div
-                        key={item.id}
-                        className={styles.chatMessage}
-                        style={
-                          {
-                            "--accent": pal.accent,
-                            "--dim": pal.dim,
-                          } as React.CSSProperties
-                        }
-                      >
-                        <div className={styles.agentBadge}>
-                          {initials(item.speaker)}
-                        </div>
-                        <div className={styles.messageBody}>
-                          <div className={styles.messageSpeaker}>
-                            {item.speaker}
-                          </div>
-                          <div className={styles.messageText}>{item.text}</div>
-                        </div>
-                      </div>
-                    );
-                  }
-
-                  const s = item as SysItem;
-
-                  if (s.type === "synthesis") {
-                    return (
-                      <div key={s.id} className={styles.synthesisCard}>
-                        <div className={styles.synthesisLabel}>Synthesis</div>
-                        <div className={styles.synthesisText}>{s.text}</div>
-                      </div>
-                    );
-                  }
-
-                  const sysCls = {
-                    stage: styles.sysStage,
-                    monitor: styles.sysMonitor,
-                    failed: styles.sysFailed,
-                    synthesis: styles.sysComplete,
-                    error: styles.sysError,
-                    info: styles.sysInfo,
-                  }[s.type];
-
-                  return (
-                    <div
-                      key={s.id}
-                      className={`${styles.sysEvent} ${sysCls}`}
-                    >
-                      {s.type === "monitor" && s.confidence !== undefined && (
-                        <div className={styles.monitorBar}>
-                          <div
-                            className={styles.monitorFill}
-                            style={{ width: `${s.confidence * 100}%` }}
-                          />
-                        </div>
-                      )}
-                      {s.text}
-                    </div>
-                  );
-                })}
-              </div>
+            {/* 2D canvas — full left side */}
+            <div className={styles.graphCanvas}>
+              <SimulateGraph2D
+                nodes={nodes}
+                edges={derivedEdges}
+                running={sim.runStatus === "running"}
+                messages={sim.chatMessages}
+              />
             </div>
 
-            {/* ── Strategy panel ── */}
-            {hasGoal && (
-              <div className={styles.panel}>
-                <div className={styles.panelHeader}>
-                  <span
-                    className={`${styles.panelIcon} ${styles.panelIconViolet}`}
-                  >
-                    ⬡
-                  </span>
-                  <span className={styles.panelTitle}>Strategy Search</span>
-                  <span className={styles.panelCount}>
-                    {nodes.length} {nodes.length === 1 ? "node" : "nodes"}
-                  </span>
-                </div>
+            {/* Right sidebar */}
+            <div className={styles.sidebar}>
+              {/* Header */}
+              <div className={styles.sidebarHeader}>
+                <span className={styles.sidebarTitle}>Meridian</span>
+                <span className={styles.sidebarStatus}>
+                  <span className={`${styles.statusDot} ${styles[sim.runStatus]}`} />
+                  {sim.runStatus === "running" ? "Running"
+                    : sim.runStatus === "done"  ? "Complete"
+                    : sim.runStatus === "error" ? "Error"
+                    : "Ready"}
+                </span>
+                {/* Stop button — only visible while running */}
+                {sim.runStatus === "running" && (
+                  <button className={styles.btnStop} onClick={sim.stopSimulation}>
+                    ■ Stop
+                  </button>
+                )}
+                <button className={styles.btnReset} onClick={sim.resetSimulation}>
+                  ← New
+                </button>
+              </div>
 
-                <div className={styles.nodesArea} ref={nodesRef}>
-                  {nodes.length === 0 && mctsStatus === "running" && (
-                    <div className={styles.waitingMsg}>
-                      <div className={styles.typingDots}>
-                        <span />
-                        <span />
-                        <span />
+              {/* Terminal */}
+              <div className={styles.terminalWrap}>
+                <div className={styles.terminal}>
+                  <div className={styles.termHeader}>
+                    <div className={styles.termDots}>
+                      <span className={styles.termDot} />
+                      <span className={styles.termDot} />
+                      <span className={styles.termDot} />
+                    </div>
+                    <span className={styles.termTitle}>simulation.log</span>
+                  </div>
+                  <div className={styles.termBody} ref={termRef}>
+                    {termGroups.map((g, gi) => {
+                      if (g.type === "turn") {
+                        return (
+                          <div key={`grp-${gi}-${g.ts}`} className={styles.termBlock}>
+                            <div className={styles.termBlockHeader}>
+                              <span className={styles.termBlockSpeaker}>
+                                {g.speaker.replace(/_/g, " ")}
+                              </span>
+                              <span className={styles.termBlockTs}>{fmtTs(g.ts)}</span>
+                            </div>
+                            {g.lines.map(l => (
+                              <div key={l.id} className={styles.termBlockMsg}>
+                                {l.text}
+                              </div>
+                            ))}
+                          </div>
+                        );
+                      }
+                      return (
+                        <div
+                          key={g.line.id}
+                          className={`${styles.termLine} ${styles[g.line.type] ?? ""}`}
+                        >
+                          <span className={styles.termLineTs}>[{fmtTs(g.line.ts)}]</span>
+                          {" "}{g.line.text}
+                        </div>
+                      );
+                    })}
+                    {sim.runStatus === "running" && (
+                      <div className={styles.termLine}>
+                        <span className={styles.termCursor} />
                       </div>
-                      <span>Building strategy tree…</span>
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              {/* Scenario / file panel */}
+              <div className={styles.scenarioPanel}>
+                <div className={styles.scenarioPanelCard}>
+                  <div className={styles.scenarioPanelHeader}>
+                    <span className={styles.scenarioPanelTitle}>
+                      {sim.files.length > 0
+                        ? `${sim.files.length} file${sim.files.length !== 1 ? "s" : ""}`
+                        : "Scenario"}
+                    </span>
+                  </div>
+                  {sim.files.length > 0 && (
+                    <div className={styles.scenarioPanelFiles}>
+                      {sim.files.map(f => (
+                        <span key={f.name} className={styles.fileChip}>
+                          {fileIcon(f.name)} {f.name.slice(0, 14)}{f.name.length > 14 ? "…" : ""}
+                        </span>
+                      ))}
                     </div>
                   )}
-                  {nodes.map((node) => (
-                    <NodeCard key={node.id} node={node} />
-                  ))}
+                  {sim.scenario && (
+                    <div className={styles.scenarioPanelText}>{sim.scenario}</div>
+                  )}
                 </div>
-
-                {recommendation && (
-                  <div className={styles.recommendation}>
-                    <div className={styles.recLabel}>Recommendation</div>
-                    <div className={styles.recText}>{recommendation}</div>
-                  </div>
-                )}
               </div>
-            )}
-          </div>
-        </div>
-      )}
+            </div>
+          </motion.div>
+        )}
+
+      </AnimatePresence>
     </div>
+  );
+}
+
+function ClaudeIcon() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden>
+      <path d="M12 2a10 10 0 1 0 10 10A10 10 0 0 0 12 2zm-1 14H9V8h2zm4 0h-2V8h2z" opacity="0.85"/>
+    </svg>
   );
 }

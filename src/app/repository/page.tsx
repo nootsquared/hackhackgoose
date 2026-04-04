@@ -1,300 +1,505 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useState, useRef } from "react";
 import Link from "next/link";
-import Sidebar from "@/components/Sidebar";
+import { motion, AnimatePresence, useInView } from "framer-motion";
 import TopNav from "@/components/TopNav";
-import { getAllRuns, deleteRun, clearRuns, StoredRun } from "@/lib/runStore";
+import { getAllRuns, deleteRun, clearRuns, type StoredRun } from "@/lib/runStore";
 
-// ── Thumbnail ────────────────────────────────────────────────────────────────
+// ── Design tokens ──────────────────────────────────────────────────────────
+const T = {
+  bg:        "#F5F0E8",
+  bgDim:     "#EDE8DF",
+  bgDeep:    "#E3DDD4",
+  ink:       "#0D0B08",
+  inkSoft:   "#6B6460",
+  inkFaint:  "#B8B3AE",
+  gold:      "#8C6A3A",
+  goldLight: "#B8894E",
+  border:    "rgba(13,11,8,0.08)",
+  borderMid: "rgba(13,11,8,0.12)",
+  green:     "#3A6B50",
+  greenDim:  "rgba(58,107,80,0.08)",
+  red:       "#8B2500",
+  redDim:    "rgba(139,37,0,0.08)",
+  headline:  "var(--font-headline)",
+  body:      "var(--font-body)",
+  label:     "var(--font-label)",
+} as const;
 
-function ScenarioThumbnail({ run }: { run: StoredRun }) {
-  const variantCount = run.qualResult?.simulations?.length ?? 0;
-  const totalTurns = run.qualResult?.simulations?.reduce(
-    (sum, sim) => sum + sim.attempts.reduce((s, a) => s + a.turns.length, 0),
-    0
-  ) ?? 0;
-  const hue = variantCount > 0 ? (totalTurns > 10 ? 120 : totalTurns > 5 ? 60 : 30) : 0;
+// ── Helpers ────────────────────────────────────────────────────────────────
 
-  // Generate deterministic scatter points from run id
-  const pts = Array.from({ length: 12 }, (_, i) => {
-    const hash = (run.id.charCodeAt(i % run.id.length) * (i + 7) * 31) % 1000;
-    return { x: (hash % 280) + 10, y: ((hash * 17) % 160) + 10 };
-  });
-
-  return (
-    <svg viewBox="0 0 300 180" className="w-full h-full" style={{ background: `hsl(${hue}, 20%, 96%)` }}>
-      {/* Grid dots */}
-      {Array.from({ length: 8 }, (_, row) =>
-        Array.from({ length: 12 }, (_, col) => (
-          <circle key={`${row}-${col}`} cx={col * 26 + 13} cy={row * 24 + 12} r={1.5} fill={`hsl(${hue}, 30%, 70%)`} opacity={0.4} />
-        ))
-      )}
-      {/* Connecting lines */}
-      {pts.slice(0, 6).map((p, i) => {
-        const next = pts[(i + 1) % 6];
-        return <line key={i} x1={p.x} y1={p.y} x2={next.x} y2={next.y} stroke={`hsl(${hue}, 50%, 40%)`} strokeWidth={1.5} opacity={0.4} strokeDasharray="4 3" />;
-      })}
-      {/* Scatter points — one per variant */}
-      {pts.slice(0, Math.max(3, variantCount)).map((p, i) => (
-        <circle key={i} cx={p.x} cy={p.y} r={i === 0 ? 8 : 4} fill={`hsl(${hue}, 60%, ${i === 0 ? 40 : 55}%)`} opacity={i === 0 ? 0.9 : 0.5} />
-      ))}
-      {/* Turn-count bars at bottom */}
-      {run.qualResult?.simulations?.map((sim, i) => {
-        const turns = sim.attempts.reduce((s, a) => s + a.turns.length, 0);
-        const h = Math.min(80, Math.max(15, turns * 4));
-        return (
-          <rect key={i} x={i * 80 + 30} y={180 - h - 10} width={50} height={h} rx={3}
-            fill={sim.status === "completed" ? `hsl(${hue}, 50%, 50%)` : `hsl(0, 50%, 60%)`} opacity={0.45} />
-        );
-      })}
-    </svg>
-  );
-}
-
-// ── Status helpers ───────────────────────────────────────────────────────────
-
-function getStatus(run: StoredRun): { label: string; colorClass: string } {
-  if (!run.qualResult) return { label: "Partial", colorClass: "bg-tertiary text-on-tertiary" };
-  const sims = run.qualResult.simulations ?? [];
-  const completed = sims.filter((s) => s.status === "completed").length;
-  if (completed === sims.length && sims.length > 0) return { label: "All Passed", colorClass: "bg-primary text-on-primary" };
-  if (completed > 0) return { label: "Mixed", colorClass: "bg-tertiary text-on-tertiary" };
-  return { label: "Failed", colorClass: "bg-secondary text-on-secondary" };
-}
-
-function formatDate(ts: number): string {
+function formatDate(ts: number) {
   return new Date(ts).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
 }
 
-// ── Component ────────────────────────────────────────────────────────────────
+function formatTime(ts: number) {
+  return new Date(ts).toLocaleTimeString("en-US", { hour12: false, hour: "2-digit", minute: "2-digit" });
+}
+
+function getRunStats(run: StoredRun) {
+  const sims = run.qualResult?.simulations ?? [];
+  const totalTurns = sims.reduce((s, sim) => s + sim.attempts.reduce((a, att) => a + att.turns.length, 0), 0);
+  const completed = sims.filter(s => s.status === "completed").length;
+  const failed = sims.filter(s => s.status === "failed").length;
+  return { variants: sims.length, totalTurns, completed, failed };
+}
+
+function getStatusInfo(run: StoredRun): { label: string; color: string; bg: string } {
+  const { variants, completed } = getRunStats(run);
+  if (!run.qualResult) return { label: "Partial", color: T.gold, bg: "rgba(140,106,58,0.1)" };
+  if (variants === 0) return { label: "Empty", color: T.inkFaint, bg: T.bgDim };
+  if (completed === variants) return { label: "All Passed", color: T.green, bg: T.greenDim };
+  if (completed > 0) return { label: "Mixed", color: T.gold, bg: "rgba(140,106,58,0.1)" };
+  return { label: "Failed", color: T.red, bg: T.redDim };
+}
+
+// ── Mini bar chart ────────────────────────────────────────────────────────
+
+function MiniBarChart({ run }: { run: StoredRun }) {
+  const sims = run.qualResult?.simulations ?? [];
+  if (sims.length === 0) {
+    return (
+      <div style={{ height: 52, display: "flex", alignItems: "center", justifyContent: "center" }}>
+        <span style={{ fontFamily: T.label, fontSize: "0.58rem", letterSpacing: "0.22em", color: T.inkFaint, textTransform: "uppercase" }}>
+          No variant data
+        </span>
+      </div>
+    );
+  }
+  const maxTurns = Math.max(1, ...sims.map(s => s.attempts.reduce((a, att) => a + att.turns.length, 0)));
+  const ACCENT = [T.gold, T.green, T.red, T.inkSoft, T.goldLight];
+
+  return (
+    <div style={{ height: 52, display: "flex", alignItems: "flex-end", gap: "0.3rem", padding: "0 0.2rem" }}>
+      {sims.map((sim, i) => {
+        const turns = sim.attempts.reduce((a, att) => a + att.turns.length, 0);
+        const pct = Math.max(0.06, turns / maxTurns);
+        return (
+          <div
+            key={sim.variant_id}
+            title={`${sim.title}: ${turns} turns`}
+            style={{
+              flex: 1,
+              height: `${Math.round(pct * 100)}%`,
+              minHeight: 4,
+              background: sim.status === "completed" ? ACCENT[i % ACCENT.length] : T.inkFaint,
+              borderRadius: "2px 2px 0 0",
+              opacity: sim.status === "completed" ? 0.75 : 0.3,
+            }}
+          />
+        );
+      })}
+    </div>
+  );
+}
+
+// ── Run card ──────────────────────────────────────────────────────────────
+
+function RunCard({ run, onDelete, index }: { run: StoredRun; onDelete: (id: string) => void; index: number }) {
+  const [hovered, setHovered] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const ref = useRef<HTMLDivElement>(null);
+  const inView = useInView(ref, { once: true, amount: 0.15 });
+  const stats = getRunStats(run);
+  const status = getStatusInfo(run);
+  const topRanked = run.qualResult?.comparative_summary?.ranked_approaches?.[0];
+
+  return (
+    <motion.div
+      ref={ref}
+      initial={{ opacity: 0, y: 24 }}
+      animate={inView ? { opacity: 1, y: 0 } : { opacity: 0, y: 24 }}
+      transition={{ duration: 0.6, delay: index * 0.05, ease: [0.16, 1, 0.3, 1] }}
+      onMouseEnter={() => setHovered(true)}
+      onMouseLeave={() => { setHovered(false); setConfirmDelete(false); }}
+      style={{
+        position: "relative",
+        background: hovered ? T.bgDim : T.bg,
+        border: `1px solid ${hovered ? T.borderMid : T.border}`,
+        borderRadius: "1rem",
+        overflow: "hidden",
+        transition: "background 0.2s, border-color 0.2s, transform 0.22s, box-shadow 0.22s",
+        transform: hovered ? "translateY(-3px)" : "translateY(0)",
+        boxShadow: hovered
+          ? "0 12px 36px rgba(13,11,8,0.12), 0 2px 8px rgba(13,11,8,0.06)"
+          : "0 1px 4px rgba(13,11,8,0.06)",
+        cursor: "pointer",
+      }}
+    >
+      {/* Top accent line on hover */}
+      <div style={{
+        position: "absolute", top: 0, left: 0, right: 0, height: 2,
+        background: hovered ? `linear-gradient(90deg, transparent, ${T.gold}, transparent)` : "transparent",
+        transition: "background 0.3s",
+      }} />
+
+      {/* Delete control */}
+      <AnimatePresence>
+        {hovered && (
+          <motion.div
+            initial={{ opacity: 0, scale: 0.85 }}
+            animate={{ opacity: 1, scale: 1 }}
+            exit={{ opacity: 0, scale: 0.85 }}
+            transition={{ duration: 0.14 }}
+            style={{ position: "absolute", top: "0.75rem", right: "0.75rem", zIndex: 10, display: "flex", gap: "0.3rem" }}
+          >
+            {confirmDelete ? (
+              <>
+                <button
+                  onClick={e => { e.preventDefault(); e.stopPropagation(); onDelete(run.id); }}
+                  style={{
+                    background: T.redDim, border: `1px solid ${T.red}55`, borderRadius: "0.4rem",
+                    color: T.red, fontFamily: T.label, fontSize: "0.58rem", letterSpacing: "0.12em",
+                    padding: "0.25rem 0.55rem", cursor: "pointer", textTransform: "uppercase",
+                  }}
+                >
+                  Confirm
+                </button>
+                <button
+                  onClick={e => { e.preventDefault(); e.stopPropagation(); setConfirmDelete(false); }}
+                  style={{
+                    background: T.bgDim, border: `1px solid ${T.border}`, borderRadius: "0.4rem",
+                    color: T.inkSoft, fontFamily: T.label, fontSize: "0.58rem", letterSpacing: "0.12em",
+                    padding: "0.25rem 0.55rem", cursor: "pointer", textTransform: "uppercase",
+                  }}
+                >
+                  Cancel
+                </button>
+              </>
+            ) : (
+              <button
+                onClick={e => { e.preventDefault(); e.stopPropagation(); setConfirmDelete(true); }}
+                style={{
+                  background: T.bgDim, border: `1px solid ${T.border}`, borderRadius: "0.4rem",
+                  color: T.inkFaint, fontFamily: T.label, fontSize: "0.68rem",
+                  padding: "0.2rem 0.45rem", cursor: "pointer", lineHeight: 1,
+                  transition: "color 0.15s, border-color 0.15s",
+                }}
+                onMouseEnter={e => { e.currentTarget.style.color = T.red; e.currentTarget.style.borderColor = T.red + "55"; }}
+                onMouseLeave={e => { e.currentTarget.style.color = T.inkFaint; e.currentTarget.style.borderColor = T.border; }}
+                title="Delete run"
+              >
+                ×
+              </button>
+            )}
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      <Link href={`/analytics?id=${run.id}`} style={{ textDecoration: "none", color: "inherit", display: "block" }}>
+        <div style={{ padding: "1.25rem 1.25rem 0" }}>
+          {/* Top row */}
+          <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", marginBottom: "0.6rem", gap: "0.5rem" }}>
+            <div style={{ flex: 1, minWidth: 0 }}>
+              <p style={{ fontFamily: T.label, fontSize: "0.52rem", letterSpacing: "0.3em", color: T.inkFaint, textTransform: "uppercase", marginBottom: "0.3rem" }}>
+                {formatDate(run.timestamp)} · {formatTime(run.timestamp)}
+              </p>
+              <h3 style={{
+                fontFamily: T.headline, fontWeight: 800, fontSize: "0.95rem",
+                color: T.ink, letterSpacing: "-0.025em", lineHeight: 1.25,
+                overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap",
+              }}>
+                {run.scenario.length > 0 ? run.scenario.slice(0, 52) + (run.scenario.length > 52 ? "…" : "") : "Untitled Run"}
+              </h3>
+            </div>
+            <div style={{
+              flexShrink: 0,
+              background: status.bg,
+              border: `1px solid ${status.color}44`,
+              borderRadius: "999px",
+              padding: "0.18rem 0.6rem",
+              fontFamily: T.label, fontSize: "0.5rem", letterSpacing: "0.22em",
+              color: status.color, textTransform: "uppercase", fontWeight: 700,
+            }}>
+              {status.label}
+            </div>
+          </div>
+
+          {/* Scenario snippet */}
+          {run.scenario && (
+            <p style={{
+              fontFamily: T.body, fontSize: "0.75rem", color: T.inkSoft, lineHeight: 1.65,
+              marginBottom: "0.875rem",
+              display: "-webkit-box", WebkitLineClamp: 2, WebkitBoxOrient: "vertical", overflow: "hidden",
+            }}>
+              {run.scenario}
+            </p>
+          )}
+
+          {/* Top strategy */}
+          {topRanked && (
+            <div style={{
+              background: "rgba(140,106,58,0.07)", border: `1px solid rgba(140,106,58,0.18)`,
+              borderRadius: "0.5rem", padding: "0.45rem 0.7rem", marginBottom: "0.875rem",
+              display: "flex", alignItems: "center", gap: "0.5rem",
+            }}>
+              <span style={{ fontFamily: T.headline, fontWeight: 800, fontSize: "0.65rem", color: T.gold }}>
+                #{topRanked.rank}
+              </span>
+              <span style={{ fontFamily: T.body, fontSize: "0.7rem", color: T.inkSoft, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                {topRanked.title}
+              </span>
+            </div>
+          )}
+        </div>
+
+        {/* Mini chart */}
+        <div style={{ padding: "0 1.25rem", borderBottom: `1px solid ${T.border}` }}>
+          <MiniBarChart run={run} />
+        </div>
+
+        {/* Footer stats */}
+        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr" }}>
+          {[
+            { label: "Variants", value: stats.variants > 0 ? `${stats.completed}/${stats.variants}` : "—" },
+            { label: "Turns", value: stats.totalTurns > 0 ? stats.totalTurns.toLocaleString() : "—" },
+            { label: "Run ID", value: run.id },
+          ].map(({ label, value }, i) => (
+            <div key={label} style={{
+              padding: "0.65rem 0.85rem", textAlign: "center",
+              borderRight: i < 2 ? `1px solid ${T.border}` : "none",
+            }}>
+              <p style={{ fontFamily: T.label, fontSize: "0.46rem", letterSpacing: "0.2em", color: T.inkFaint, textTransform: "uppercase", marginBottom: "0.18rem" }}>
+                {label}
+              </p>
+              <p style={{ fontFamily: T.headline, fontWeight: 800, fontSize: "0.8rem", color: T.ink, letterSpacing: "-0.02em" }}>
+                {value}
+              </p>
+            </div>
+          ))}
+        </div>
+      </Link>
+    </motion.div>
+  );
+}
+
+// ── Stat pill ─────────────────────────────────────────────────────────────
+
+function StatPill({ label, value, accent }: { label: string; value: string; accent?: string }) {
+  return (
+    <div style={{
+      display: "flex", flexDirection: "column", gap: "0.2rem",
+      padding: "1rem 1.75rem",
+      background: T.bgDim, border: `1px solid ${T.border}`, borderRadius: "0.75rem",
+    }}>
+      <p style={{ fontFamily: T.label, fontSize: "0.5rem", letterSpacing: "0.28em", color: T.inkFaint, textTransform: "uppercase" }}>
+        {label}
+      </p>
+      <p style={{ fontFamily: T.headline, fontWeight: 800, fontSize: "1.55rem", letterSpacing: "-0.04em", color: accent ?? T.ink, lineHeight: 1 }}>
+        {value}
+      </p>
+    </div>
+  );
+}
+
+// ── Page ──────────────────────────────────────────────────────────────────
 
 export default function RepositoryPage() {
   const [runs, setRuns] = useState<StoredRun[]>([]);
+  const [confirmClear, setConfirmClear] = useState(false);
+  const headerRef = useRef<HTMLDivElement>(null);
+  const headerInView = useInView(headerRef, { once: true });
 
   useEffect(() => {
-    setRuns(getAllRuns());
+    getAllRuns().then(runs => setRuns(runs));
   }, []);
 
-  // Aggregate stats from qualitative data
-  const totalVariants = runs.reduce(
-    (sum, r) => sum + (r.qualResult?.simulations?.length ?? 0), 0
-  );
-  const totalDialogueTurns = runs.reduce(
-    (sum, r) =>
-      sum +
-      (r.qualResult?.simulations?.reduce(
-        (vs, sim) => vs + sim.attempts.reduce((as, a) => as + a.turns.length, 0),
-        0
-      ) ?? 0),
-    0
-  );
-  const completedVariants = runs.reduce(
-    (sum, r) => sum + (r.qualResult?.simulations?.filter((s) => s.status === "completed").length ?? 0),
-    0
-  );
+  const totalRuns = runs.length;
+  const totalVariants = runs.reduce((s, r) => s + (r.qualResult?.simulations?.length ?? 0), 0);
+  const totalTurns = runs.reduce((s, r) => s + (r.qualResult?.simulations?.reduce((vs, sim) => vs + sim.attempts.reduce((as, a) => as + a.turns.length, 0), 0) ?? 0), 0);
+  const completedVariants = runs.reduce((s, r) => s + (r.qualResult?.simulations?.filter(s => s.status === "completed").length ?? 0), 0);
+  const passRate = totalVariants > 0 ? Math.round((completedVariants / totalVariants) * 100) : 0;
 
-  function handleDelete(id: string) {
-    deleteRun(id);
-    setRuns(getAllRuns());
+  async function handleDelete(id: string) {
+    await deleteRun(id);
+    getAllRuns().then(runs => setRuns(runs));
   }
-
-  function handleClearAll() {
-    clearRuns();
+  async function handleClearAll() {
+    await clearRuns();
     setRuns([]);
+    setConfirmClear(false);
   }
 
   return (
-    <div className="min-h-screen bg-surface">
+    <div style={{ minHeight: "100vh", background: T.bg, color: T.ink, overflowX: "hidden" }}>
       <TopNav />
-      <div className="flex">
-        <Sidebar />
-        <main className="ml-64 flex-1 px-8 py-12">
-          {/* Back button */}
-          <Link
-            href="/"
-            className="inline-flex items-center gap-2 text-sm font-bold text-primary hover:text-primary-dim transition-colors mb-6 font-[family-name:var(--font-label)]"
+
+      <div style={{ maxWidth: 1280, margin: "0 auto", padding: "6.5rem 2.5rem 6rem" }}>
+
+        {/* ── Header ──────────────────────────────────────────────── */}
+        <div ref={headerRef}>
+          <motion.div
+            initial={{ opacity: 0, y: 20 }}
+            animate={headerInView ? { opacity: 1, y: 0 } : {}}
+            transition={{ duration: 0.7, ease: [0.16, 1, 0.3, 1] }}
+            style={{ textAlign: "center" }}
           >
-            <span className="material-symbols-outlined text-lg">arrow_back</span>
-            Back to Home
-          </Link>
+            <p style={{ fontFamily: T.label, fontSize: "0.55rem", letterSpacing: "0.44em", color: T.inkFaint, textTransform: "uppercase", marginBottom: "0.75rem" }}>
+              Simulation Archive
+            </p>
+            <h1 style={{
+              fontFamily: T.headline, fontWeight: 800,
+              fontSize: "clamp(2.2rem, 5vw, 4rem)",
+              letterSpacing: "-0.046em", color: T.ink, lineHeight: 1.0, marginBottom: "0.5rem",
+            }}>
+              Repository
+            </h1>
+            <p style={{ fontFamily: T.body, fontSize: "0.9rem", color: T.inkSoft, lineHeight: 1.7, maxWidth: 500, marginLeft: "auto", marginRight: "auto" }}>
+              Every completed simulation is archived here — full dialogue, variant breakdowns, and ranked strategies.
+            </p>
+          </motion.div>
 
-          {/* Hero */}
-          <section className="mb-16 relative overflow-hidden rounded-[2.5rem] checkered-pattern p-12 wobbly-1">
-            <div className="relative z-10 max-w-2xl">
-              <h1 className="text-5xl font-[family-name:var(--font-headline)] font-extrabold text-on-secondary-container mb-4 tracking-tighter">
-                Strategy Repository
-              </h1>
-              <p className="text-lg text-on-secondary-container/80 leading-relaxed">
-                Simulation History &amp; Results Library. Every qualitative simulation run is archived here
-                with full dialogue, variant breakdowns, and comparative rankings.
-              </p>
-              <div className="flex gap-4 mt-8 flex-wrap">
-                <div className="bg-surface-container-lowest p-6 wobbly-2 shadow-sm inline-block">
-                  <p className="font-[family-name:var(--font-label)] text-xs uppercase tracking-widest text-outline">
-                    Variants Completed
-                  </p>
-                  <p className="text-4xl font-[family-name:var(--font-headline)] font-extrabold text-primary">
-                    {completedVariants > 0 ? `${completedVariants}/${totalVariants}` : "—"}
-                  </p>
-                </div>
-                <div className="bg-surface-container-lowest p-6 wobbly-1 shadow-sm inline-block">
-                  <p className="font-[family-name:var(--font-label)] text-xs uppercase tracking-widest text-outline">
-                    Total Dialogue Turns
-                  </p>
-                  <p className="text-4xl font-[family-name:var(--font-headline)] font-extrabold text-tertiary">
-                    {totalDialogueTurns > 0 ? totalDialogueTurns.toLocaleString() : "—"}
-                  </p>
-                </div>
-                <div className="bg-surface-container-lowest p-6 wobbly-2 shadow-sm inline-block">
-                  <p className="font-[family-name:var(--font-label)] text-xs uppercase tracking-widest text-outline">
-                    Simulations Run
-                  </p>
-                  <p className="text-4xl font-[family-name:var(--font-headline)] font-extrabold text-secondary">
-                    {runs.length > 0 ? runs.length : "—"}
-                  </p>
-                </div>
-              </div>
-            </div>
-          </section>
+          {/* Stats row */}
+          <motion.div
+            initial={{ opacity: 0, y: 16 }}
+            animate={headerInView ? { opacity: 1, y: 0 } : {}}
+            transition={{ duration: 0.7, delay: 0.1, ease: [0.16, 1, 0.3, 1] }}
+            style={{ display: "flex", gap: "0.75rem", flexWrap: "wrap", marginTop: "2rem", marginBottom: "2.5rem", justifyContent: "center" }}
+          >
+            <StatPill label="Simulations" value={totalRuns > 0 ? totalRuns.toString() : "—"} />
+            <StatPill label="Variants Run" value={totalVariants > 0 ? totalVariants.toString() : "—"} accent={T.gold} />
+            <StatPill label="Dialogue Turns" value={totalTurns > 0 ? totalTurns.toLocaleString() : "—"} accent={T.inkSoft} />
+            <StatPill
+              label="Pass Rate"
+              value={totalVariants > 0 ? `${passRate}%` : "—"}
+              accent={passRate > 60 ? T.green : passRate > 30 ? T.gold : totalVariants > 0 ? T.red : T.ink}
+            />
+          </motion.div>
 
-          {/* Clear stale data button */}
-          {runs.length > 0 && (
-            <div className="flex justify-end mb-6">
-              <button
-                onClick={handleClearAll}
-                className="text-xs font-bold text-secondary hover:text-error transition-colors font-[family-name:var(--font-label)] uppercase tracking-widest flex items-center gap-1"
-              >
-                <span className="material-symbols-outlined text-sm">delete_sweep</span>
-                Clear All Past Results
-              </button>
-            </div>
-          )}
-
-          {/* Archive Grid */}
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-12">
-            {runs.map((run, idx) => {
-              const { label, colorClass } = getStatus(run);
-              const sims = run.qualResult?.simulations ?? [];
-              const variantCount = sims.length;
-              const completed = sims.filter((s) => s.status === "completed").length;
-              const turns = sims.reduce(
-                (vs, sim) => vs + sim.attempts.reduce((as, a) => as + a.turns.length, 0),
-                0
-              );
-              const topRanked = run.qualResult?.comparative_summary?.ranked_approaches?.[0];
-
-              return (
-                <div
-                  key={run.id}
-                  className={`bg-surface-container-lowest p-4 ${idx % 2 === 0 ? "wobbly-1" : "wobbly-2"} polaroid-shadow flex flex-col group relative`}
-                >
-                  {/* Delete button */}
+          {/* Divider + controls */}
+          <div style={{
+            display: "flex", alignItems: "center", justifyContent: "space-between",
+            marginBottom: "1.5rem", paddingBottom: "1rem", borderBottom: `1px solid ${T.border}`,
+          }}>
+            <p style={{ fontFamily: T.label, fontSize: "0.52rem", letterSpacing: "0.3em", color: T.inkFaint, textTransform: "uppercase" }}>
+              {runs.length} {runs.length === 1 ? "run" : "runs"} archived
+            </p>
+            {runs.length > 0 && (
+              <div style={{ display: "flex", gap: "0.5rem", alignItems: "center" }}>
+                {confirmClear ? (
+                  <>
+                    <button
+                      onClick={handleClearAll}
+                      style={{ background: T.redDim, border: `1px solid ${T.red}44`, borderRadius: "0.4rem", color: T.red, fontFamily: T.label, fontSize: "0.56rem", letterSpacing: "0.16em", padding: "0.3rem 0.7rem", cursor: "pointer", textTransform: "uppercase" }}
+                    >
+                      Delete All
+                    </button>
+                    <button
+                      onClick={() => setConfirmClear(false)}
+                      style={{ background: "transparent", border: `1px solid ${T.border}`, borderRadius: "0.4rem", color: T.inkSoft, fontFamily: T.label, fontSize: "0.56rem", letterSpacing: "0.16em", padding: "0.3rem 0.7rem", cursor: "pointer", textTransform: "uppercase" }}
+                    >
+                      Cancel
+                    </button>
+                  </>
+                ) : (
                   <button
-                    onClick={() => handleDelete(run.id)}
-                    className="absolute top-3 right-3 z-10 w-7 h-7 rounded-full bg-surface-container-high flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity hover:bg-error-container"
-                    title="Remove from archive"
+                    onClick={() => setConfirmClear(true)}
+                    style={{ background: "transparent", border: `1px solid ${T.border}`, borderRadius: "0.4rem", color: T.inkFaint, fontFamily: T.label, fontSize: "0.56rem", letterSpacing: "0.16em", padding: "0.3rem 0.7rem", cursor: "pointer", textTransform: "uppercase", transition: "color 0.15s, border-color 0.15s" }}
+                    onMouseEnter={e => { e.currentTarget.style.color = T.red; e.currentTarget.style.borderColor = T.red + "55"; }}
+                    onMouseLeave={e => { e.currentTarget.style.color = T.inkFaint; e.currentTarget.style.borderColor = T.border; }}
                   >
-                    <span className="material-symbols-outlined text-sm text-on-surface-variant">close</span>
+                    Clear All
                   </button>
-
-                  <Link href="/analytics" className="flex flex-col flex-1 cursor-pointer no-underline">
-                    {/* Thumbnail */}
-                    <div className="aspect-square bg-surface-container overflow-hidden rounded-lg mb-6 relative">
-                      <ScenarioThumbnail run={run} />
-                      <div className={`absolute top-4 right-4 ${colorClass} px-3 py-1 rounded-full font-[family-name:var(--font-label)] text-[10px] uppercase tracking-widest`}>
-                        {label}
-                      </div>
-                      <div className="absolute bottom-4 left-4 bg-white/90 backdrop-blur p-2 rounded-lg border border-outline-variant/30 flex items-center gap-2">
-                        <div className="w-8 h-8 rounded bg-surface-container flex items-center justify-center overflow-hidden">
-                          <span className="material-symbols-outlined text-primary text-sm">groups</span>
-                        </div>
-                        <div className="flex flex-col">
-                          <span className="text-[8px] font-[family-name:var(--font-label)] font-bold uppercase text-outline">Variants</span>
-                          <span className="text-[10px] font-[family-name:var(--font-headline)] font-bold">
-                            {variantCount > 0 ? `${completed}/${variantCount}` : "—"}
-                          </span>
-                        </div>
-                      </div>
-                    </div>
-
-                    <div className="px-2 pb-4">
-                      <div className="flex justify-between items-start mb-2">
-                        <h3 className="text-xl font-[family-name:var(--font-headline)] font-extrabold tracking-tight leading-tight max-w-[70%]">
-                          {run.scenario.slice(0, 40)}{run.scenario.length > 40 ? "…" : ""}
-                        </h3>
-                        <span className="text-xs font-[family-name:var(--font-label)] text-outline">{formatDate(run.timestamp)}</span>
-                      </div>
-                      {run.context && (
-                        <p className="text-[10px] font-bold text-primary font-[family-name:var(--font-label)] uppercase tracking-widest mb-1">
-                          Context: {run.context.slice(0, 50)}{run.context.length > 50 ? "…" : ""}
-                        </p>
-                      )}
-                      <p className="text-sm text-on-surface-variant mb-4 leading-snug">
-                        {run.qualSummary ? run.qualSummary.slice(0, 100) + (run.qualSummary.length > 100 ? "…" : "") : "No summary available."}
-                      </p>
-
-                      {/* Top ranked variant */}
-                      {topRanked && (
-                        <div className="bg-primary/5 border border-primary/10 rounded-lg px-3 py-2 mb-4">
-                          <span className="text-[9px] font-bold text-primary uppercase tracking-widest font-[family-name:var(--font-label)]">
-                            Top Strategy: #{topRanked.rank}
-                          </span>
-                          <p className="text-xs font-bold text-on-surface mt-0.5">{topRanked.title}</p>
-                        </div>
-                      )}
-
-                      <div className="flex justify-between items-center border-t border-dashed border-outline-variant pt-4">
-                        <div className="flex items-center gap-1 text-primary">
-                          <span className="material-symbols-outlined text-sm">forum</span>
-                          <span className="text-xs font-bold font-[family-name:var(--font-label)]">
-                            {turns > 0 ? `${turns} Turns` : "No dialogue"}
-                          </span>
-                        </div>
-                        <div className="flex items-center gap-1 text-secondary">
-                          <span className="material-symbols-outlined text-sm">compare_arrows</span>
-                          <span className="text-xs font-bold font-[family-name:var(--font-label)]">
-                            {variantCount > 0 ? `${variantCount} Variants` : "Qual only"}
-                          </span>
-                        </div>
-                      </div>
-                    </div>
-                  </Link>
-                </div>
-              );
-            })}
-
-            {/* Empty state card */}
-            <Link
-              href="/pond"
-              className="border-4 border-dashed border-outline-variant p-8 wobbly-2 flex flex-col items-center justify-center text-center opacity-40 hover:opacity-80 transition-opacity cursor-pointer no-underline min-h-[300px]"
-            >
-              <span className="material-symbols-outlined text-6xl mb-4">note_add</span>
-              <h3 className="text-lg font-[family-name:var(--font-headline)] font-bold">Archive New Simulation</h3>
-              <p className="text-xs font-[family-name:var(--font-label)] mt-2">Run a simulation to populate this archive.</p>
-            </Link>
-          </div>
-
-          {/* Goose Callout */}
-          <div className="fixed bottom-12 right-12 z-50">
-            <div className="bg-surface-container-lowest p-6 rounded-2xl shadow-xl wobbly-1 relative max-w-xs border border-outline-variant/15">
-              <div className="flex items-start gap-4">
-                <div className="w-12 h-12 bg-primary-container rounded-full flex items-center justify-center shrink-0">
-                  <span className="material-symbols-outlined text-on-primary-container">info</span>
-                </div>
-                <div>
-                  <p className="text-sm font-bold font-[family-name:var(--font-headline)] mb-1">Gander&apos;s Tip</p>
-                  <p className="text-xs text-on-surface-variant">
-                    {runs.length > 0
-                      ? `${runs.length} simulation${runs.length > 1 ? "s" : ""} archived. Click any card to view full analytics and variant breakdowns.`
-                      : "Click any strategy card to view the full simulation breakdown. Each archive preserves the complete dialogue and comparative analysis."}
-                  </p>
-                </div>
+                )}
               </div>
-              <div className="absolute bottom-[-10px] right-8 w-6 h-6 bg-surface-container-lowest rotate-45 border-r border-b border-outline-variant/15" />
-            </div>
+            )}
           </div>
-        </main>
+        </div>
+
+        {/* ── Grid ────────────────────────────────────────────────── */}
+        <AnimatePresence mode="wait">
+          {runs.length === 0 ? (
+            <motion.div
+              key="empty"
+              initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
+              style={{ display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", minHeight: 320, gap: "1.5rem", textAlign: "center" }}
+            >
+              <div style={{ width: 60, height: 60, borderRadius: "50%", border: `1px solid ${T.border}`, display: "flex", alignItems: "center", justifyContent: "center" }}>
+                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke={T.inkFaint} strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+                  <circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="16"/><line x1="8" y1="12" x2="16" y2="12"/>
+                </svg>
+              </div>
+              <div>
+                <p style={{ fontFamily: T.headline, fontWeight: 800, fontSize: "1.1rem", color: T.ink, marginBottom: "0.5rem" }}>
+                  No simulations yet
+                </p>
+                <p style={{ fontFamily: T.body, fontSize: "0.82rem", color: T.inkSoft, marginBottom: "1.5rem" }}>
+                  Run a simulation to populate the archive.
+                </p>
+                <Link
+                  href="/simulate"
+                  style={{
+                    background: T.ink, color: T.bg, padding: "0.75rem 2rem",
+                    borderRadius: "0.5rem", fontFamily: T.headline, fontWeight: 800,
+                    fontSize: "0.85rem", letterSpacing: "-0.02em", textDecoration: "none",
+                    display: "inline-block", transition: "background 0.15s, transform 0.15s",
+                  }}
+                  onMouseEnter={e => { e.currentTarget.style.background = "#2A2724"; e.currentTarget.style.transform = "translateY(-1px)"; }}
+                  onMouseLeave={e => { e.currentTarget.style.background = T.ink; e.currentTarget.style.transform = "translateY(0)"; }}
+                >
+                  Start Simulation →
+                </Link>
+              </div>
+            </motion.div>
+          ) : (
+            <motion.div
+              key="grid"
+              initial={{ opacity: 0 }} animate={{ opacity: 1 }}
+              style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(340px, 1fr))", gap: "1.25rem" }}
+            >
+              {runs.map((run, i) => (
+                <RunCard key={run.id} run={run} onDelete={handleDelete} index={i} />
+              ))}
+
+              {/* New simulation CTA */}
+              <motion.div
+                initial={{ opacity: 0, y: 24 }}
+                animate={{ opacity: 1, y: 0 }}
+                transition={{ duration: 0.55, delay: runs.length * 0.05, ease: [0.16, 1, 0.3, 1] }}
+              >
+                <Link href="/simulate" style={{ textDecoration: "none", display: "block", height: "100%" }}>
+                  <div
+                    style={{
+                      height: "100%", minHeight: 200,
+                      border: `1px dashed ${T.border}`, borderRadius: "1rem",
+                      display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center",
+                      gap: "0.75rem", cursor: "pointer",
+                      transition: "border-color 0.2s, background 0.2s",
+                    }}
+                    onMouseEnter={e => {
+                      const d = e.currentTarget as HTMLDivElement;
+                      d.style.borderColor = T.gold + "66"; d.style.background = "rgba(140,106,58,0.04)";
+                    }}
+                    onMouseLeave={e => {
+                      const d = e.currentTarget as HTMLDivElement;
+                      d.style.borderColor = T.border; d.style.background = "transparent";
+                    }}
+                  >
+                    <div style={{ width: 36, height: 36, borderRadius: "50%", border: `1px solid ${T.border}`, display: "flex", alignItems: "center", justifyContent: "center" }}>
+                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke={T.inkFaint} strokeWidth="1.8" strokeLinecap="round">
+                        <line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/>
+                      </svg>
+                    </div>
+                    <div style={{ textAlign: "center" }}>
+                      <p style={{ fontFamily: T.headline, fontWeight: 700, fontSize: "0.85rem", color: T.inkSoft, marginBottom: "0.2rem" }}>
+                        New Simulation
+                      </p>
+                      <p style={{ fontFamily: T.label, fontSize: "0.52rem", letterSpacing: "0.2em", color: T.inkFaint, textTransform: "uppercase" }}>
+                        Run to archive
+                      </p>
+                    </div>
+                  </div>
+                </Link>
+              </motion.div>
+            </motion.div>
+          )}
+        </AnimatePresence>
+
+        {/* Footer */}
+        <div style={{ marginTop: "4rem", paddingTop: "1.5rem", borderTop: `1px solid ${T.border}`, textAlign: "center", fontFamily: T.label, fontSize: "0.52rem", letterSpacing: "0.32em", color: T.inkFaint, textTransform: "uppercase" }}>
+          Meridian &nbsp;·&nbsp; Strategy Simulation Engine &nbsp;·&nbsp; 2026
+        </div>
       </div>
     </div>
   );

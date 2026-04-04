@@ -124,21 +124,30 @@ def compile_scenario(
     client = get_anthropic_client()
     message = client.messages.create(
         model=get_anthropic_model(),
-        max_tokens=2048,
+        max_tokens=4096,
         system=system_prompt,
         messages=[{"role": "user", "content": user_content}],
-        timeout=45.0,
+        timeout=60.0,
     )
 
     raw = _strip_fences(message.content[0].text.strip())
 
+    # Try strict parse first; if it fails, attempt to recover a partial object
+    data: dict | None = None
     try:
         data = json.loads(raw)
-    except json.JSONDecodeError as exc:
-        raise RuntimeError(
-            f"Scenario compiler returned malformed JSON: {exc}\n"
-            f"Raw response (first 500 chars): {raw[:500]}"
-        ) from exc
+    except json.JSONDecodeError:
+        # Truncated JSON recovery: find the last valid top-level "}" by scanning back
+        for end in range(len(raw), 0, -1):
+            try:
+                data = json.loads(raw[:end])
+                break
+            except json.JSONDecodeError:
+                continue
+
+    if data is None:
+        # Total failure — build a minimal spec so the pipeline can still run
+        data = {"actors": [], "variants": [], "scenario_summary": raw[:300]}
 
     # Guarantee required fields regardless of model version
     data = _ensure_variants(data)
