@@ -18,6 +18,11 @@ _PROMPT_PATH = os.path.join(
     "scenario_compiler.txt",
 )
 
+# Cheap full-pipeline runs: enforce after every LLM compile (including beam recompiles).
+_DEV_MAX_ACTORS = 2
+_DEV_MAX_ATTEMPTS = 1
+_DEV_MONITOR_EVERY_N = 1
+
 _DEFAULT_VARIANTS: list[dict] = [
     {
         "variant_id": "v1",
@@ -92,6 +97,17 @@ def _ensure_actor_personality(actor: dict) -> dict:
     return actor
 
 
+def _apply_dev_run_limits(spec: ScenarioSpec) -> ScenarioSpec:
+    """Cap actors, force single attempt, and check goal every turn (pairs with dialogue_runner turn cap)."""
+    return spec.model_copy(
+        update={
+            "actors": spec.actors[:_DEV_MAX_ACTORS],
+            "max_attempts": _DEV_MAX_ATTEMPTS,
+            "monitor_every_n": _DEV_MONITOR_EVERY_N,
+        }
+    )
+
+
 def compile_scenario(
     scenario_input: ScenarioInput,
     carry_forward_context: str | None = None,
@@ -153,4 +169,5 @@ def compile_scenario(
     data = _ensure_variants(data)
     data["actors"] = [_ensure_actor_personality(a) for a in data.get("actors", [])]
 
-    return ScenarioSpec.model_validate(data)
+    spec = ScenarioSpec.model_validate(data)
+    return _apply_dev_run_limits(spec)

@@ -9,9 +9,8 @@ import { supabase, isSupabaseConfigured } from "@/lib/supabase";
 import type { User } from "@supabase/supabase-js";
 
 const NAV_LINKS = [
-  { href: "/simulate",   label: "Simulate"   },
-  { href: "/repository", label: "Repository" },
-  { href: "/analytics",  label: "Analytics"  },
+  { href: "/simulate",  label: "Simulate"  },
+  { href: "/analytics", label: "Analytics" },
 ];
 
 export default function TopNav() {

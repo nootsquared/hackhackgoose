@@ -1,13 +1,14 @@
 "use client";
 
-import { useEffect, useState, useRef, Suspense } from "react";
+import { useEffect, useState, useRef, useCallback, Suspense } from "react";
 import Link from "next/link";
-import { useSearchParams } from "next/navigation";
+import { useSearchParams, useRouter } from "next/navigation";
 import { motion, AnimatePresence, useInView } from "framer-motion";
 import TopNav from "@/components/TopNav";
 import {
   getAllRuns,
-  getRunById,
+  deleteRun,
+  clearRuns,
   type StoredRun,
   type VariantRunResult,
   type ComparativeSummary,
@@ -51,6 +52,176 @@ function formatDate(ts: number) {
   return new Date(ts).toLocaleDateString("en-US", { month: "long", day: "numeric", year: "numeric" });
 }
 
+function formatDateShort(ts: number) {
+  return new Date(ts).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
+}
+
+function formatTime(ts: number) {
+  return new Date(ts).toLocaleTimeString("en-US", { hour12: false, hour: "2-digit", minute: "2-digit" });
+}
+
+function getRunStats(run: StoredRun) {
+  const sims = run.qualResult?.simulations ?? [];
+  const totalTurns = sims.reduce((s, sim) => s + sim.attempts.reduce((a, att) => a + att.turns.length, 0), 0);
+  const completed = sims.filter(s => s.status === "completed").length;
+  const failed = sims.filter(s => s.status === "failed").length;
+  return { variants: sims.length, totalTurns, completed, failed };
+}
+
+function getStatusInfo(run: StoredRun): { label: string; color: string; bg: string } {
+  const { variants, completed } = getRunStats(run);
+  if (!run.qualResult) return { label: "Partial", color: T.gold, bg: "rgba(140,106,58,0.1)" };
+  if (variants === 0) return { label: "Empty", color: T.inkFaint, bg: T.bgDim };
+  if (completed === variants) return { label: "Passed", color: T.green, bg: T.greenDim };
+  if (completed > 0) return { label: "Mixed", color: T.gold, bg: "rgba(140,106,58,0.1)" };
+  return { label: "Failed", color: T.red, bg: T.redDim };
+}
+
+// ── Sidebar run item ───────────────────────────────────────────────────────
+
+function SidebarRunItem({
+  run,
+  isSelected,
+  onSelect,
+  onDelete,
+}: {
+  run: StoredRun;
+  isSelected: boolean;
+  onSelect: () => void;
+  onDelete: (id: string) => void;
+}) {
+  const [hovered, setHovered] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const stats = getRunStats(run);
+  const status = getStatusInfo(run);
+
+  return (
+    <div
+      onMouseEnter={() => setHovered(true)}
+      onMouseLeave={() => { setHovered(false); setConfirmDelete(false); }}
+      onClick={onSelect}
+      style={{
+        position: "relative",
+        padding: "0.875rem 1rem",
+        borderRadius: "0.75rem",
+        cursor: "pointer",
+        background: isSelected
+          ? T.bgDeep
+          : hovered ? T.bgDim : "transparent",
+        border: `1px solid ${isSelected ? T.borderMid : "transparent"}`,
+        transition: "background 0.15s, border-color 0.15s",
+        marginBottom: "0.25rem",
+      }}
+    >
+      {/* Left accent bar when selected */}
+      {isSelected && (
+        <div style={{
+          position: "absolute", left: 0, top: "20%", bottom: "20%",
+          width: 2, borderRadius: 99, background: T.gold,
+        }} />
+      )}
+
+      {/* Delete button */}
+      <AnimatePresence>
+        {hovered && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.12 }}
+            style={{ position: "absolute", top: "0.5rem", right: "0.5rem", zIndex: 10, display: "flex", gap: "0.25rem" }}
+          >
+            {confirmDelete ? (
+              <>
+                <button
+                  onClick={e => { e.stopPropagation(); onDelete(run.id); }}
+                  style={{
+                    background: T.redDim, border: `1px solid ${T.red}55`, borderRadius: "0.3rem",
+                    color: T.red, fontFamily: T.label, fontSize: "0.48rem", letterSpacing: "0.12em",
+                    padding: "0.2rem 0.4rem", cursor: "pointer", textTransform: "uppercase",
+                  }}
+                >
+                  Delete
+                </button>
+                <button
+                  onClick={e => { e.stopPropagation(); setConfirmDelete(false); }}
+                  style={{
+                    background: "transparent", border: `1px solid ${T.border}`, borderRadius: "0.3rem",
+                    color: T.inkFaint, fontFamily: T.label, fontSize: "0.48rem", letterSpacing: "0.1em",
+                    padding: "0.2rem 0.4rem", cursor: "pointer", textTransform: "uppercase",
+                  }}
+                >
+                  ✕
+                </button>
+              </>
+            ) : (
+              <button
+                onClick={e => { e.stopPropagation(); setConfirmDelete(true); }}
+                style={{
+                  background: "transparent", border: `1px solid ${T.border}`, borderRadius: "0.3rem",
+                  color: T.inkFaint, fontFamily: T.label, fontSize: "0.65rem",
+                  padding: "0.15rem 0.35rem", cursor: "pointer", lineHeight: 1,
+                  transition: "color 0.12s, border-color 0.12s",
+                }}
+                onMouseEnter={e => { e.currentTarget.style.color = T.red; e.currentTarget.style.borderColor = T.red + "55"; }}
+                onMouseLeave={e => { e.currentTarget.style.color = T.inkFaint; e.currentTarget.style.borderColor = T.border; }}
+                title="Delete run"
+              >
+                ×
+              </button>
+            )}
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      <div style={{ paddingRight: hovered ? "2.5rem" : 0, transition: "padding-right 0.12s" }}>
+        {/* Timestamp + status */}
+        <div style={{ display: "flex", alignItems: "center", gap: "0.4rem", marginBottom: "0.3rem" }}>
+          <span style={{ fontFamily: T.label, fontSize: "0.46rem", letterSpacing: "0.2em", color: T.inkFaint, textTransform: "uppercase" }}>
+            {formatDateShort(run.timestamp)} · {formatTime(run.timestamp)}
+          </span>
+          <span style={{
+            background: status.bg, border: `1px solid ${status.color}44`, borderRadius: "999px",
+            padding: "0.1rem 0.4rem", fontFamily: T.label, fontSize: "0.44rem",
+            letterSpacing: "0.18em", color: status.color, textTransform: "uppercase", fontWeight: 700, flexShrink: 0,
+          }}>
+            {status.label}
+          </span>
+        </div>
+
+        {/* Scenario */}
+        <p style={{
+          fontFamily: T.headline, fontWeight: 700, fontSize: "0.8rem",
+          color: isSelected ? T.ink : T.inkSoft,
+          letterSpacing: "-0.02em", lineHeight: 1.3,
+          overflow: "hidden", textOverflow: "ellipsis",
+          display: "-webkit-box", WebkitLineClamp: 2, WebkitBoxOrient: "vertical",
+          marginBottom: "0.4rem",
+        }}>
+          {run.scenario || "Untitled Run"}
+        </p>
+
+        {/* Mini stats */}
+        <div style={{ display: "flex", gap: "0.75rem" }}>
+          {[
+            { label: stats.variants > 0 ? `${stats.completed}/${stats.variants}` : "—", sub: "variants" },
+            { label: stats.totalTurns > 0 ? stats.totalTurns.toString() : "—", sub: "turns" },
+          ].map(({ label, sub }) => (
+            <div key={sub}>
+              <span style={{ fontFamily: T.headline, fontWeight: 800, fontSize: "0.72rem", color: T.ink, letterSpacing: "-0.03em" }}>
+                {label}
+              </span>
+              <span style={{ fontFamily: T.label, fontSize: "0.44rem", letterSpacing: "0.16em", color: T.inkFaint, textTransform: "uppercase", marginLeft: "0.25rem" }}>
+                {sub}
+              </span>
+            </div>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}
+
 // ── KPI card ──────────────────────────────────────────────────────────────
 
 function KpiCard({ label, value, sub, accent, delay = 0 }: {
@@ -65,7 +236,7 @@ function KpiCard({ label, value, sub, accent, delay = 0 }: {
       animate={inView ? { opacity: 1, y: 0 } : {}}
       transition={{ duration: 0.55, delay, ease: [0.16, 1, 0.3, 1] }}
       style={{
-        flex: 1, minWidth: 140,
+        flex: 1, minWidth: 120,
         background: T.bgDim, border: `1px solid ${T.border}`, borderRadius: "0.875rem",
         padding: "1.25rem 1.5rem",
       }}
@@ -210,7 +381,6 @@ function VariantCard({ sim, index }: { sim: VariantRunResult; index: number }) {
         display: "flex", flexDirection: "column", gap: "1rem",
       }}
     >
-      {/* Header */}
       <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: "0.5rem" }}>
         <h4 style={{ fontFamily: T.headline, fontWeight: 800, fontSize: "0.95rem", color: sim.status === "completed" ? vc.main : T.inkSoft, letterSpacing: "-0.02em", lineHeight: 1.2, flex: 1 }}>
           {sim.title}
@@ -227,7 +397,6 @@ function VariantCard({ sim, index }: { sim: VariantRunResult; index: number }) {
         </div>
       </div>
 
-      {/* Stats grid */}
       <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: "0.5rem" }}>
         {[{ label: "Turns", value: turns }, { label: "Attempts", value: sim.attempts.length }, { label: "Passed", value: passed }].map(({ label, value }) => (
           <div key={label} style={{ background: T.bgDim, borderRadius: "0.5rem", padding: "0.65rem", textAlign: "center" }}>
@@ -237,7 +406,6 @@ function VariantCard({ sim, index }: { sim: VariantRunResult; index: number }) {
         ))}
       </div>
 
-      {/* Attempt bars */}
       <div style={{ display: "flex", flexDirection: "column", gap: "0.5rem" }}>
         {sim.attempts.map(att => {
           const turnPct = turns > 0 ? (att.turns.length / turns) * 100 : 0;
@@ -262,7 +430,6 @@ function VariantCard({ sim, index }: { sim: VariantRunResult; index: number }) {
         })}
       </div>
 
-      {/* Final plan snippet */}
       {sim.final_plan && sim.final_plan.steps.length > 0 && (
         <div style={{ background: T.bgDim, borderRadius: "0.6rem", padding: "0.75rem 1rem", borderLeft: `2px solid ${vc.main}` }}>
           <p style={{ fontFamily: T.label, fontSize: "0.48rem", letterSpacing: "0.28em", color: vc.main, textTransform: "uppercase", marginBottom: "0.5rem" }}>
@@ -281,7 +448,6 @@ function VariantCard({ sim, index }: { sim: VariantRunResult; index: number }) {
         </div>
       )}
 
-      {/* Failure carry-forward */}
       {sim.status === "failed" && sim.attempts.length > 0 && sim.attempts[sim.attempts.length - 1].carry_forward && (
         <div style={{ background: T.redDim, borderRadius: "0.6rem", padding: "0.75rem 1rem", borderLeft: `2px solid ${T.red}` }}>
           <p style={{ fontFamily: T.label, fontSize: "0.48rem", letterSpacing: "0.28em", color: T.red, textTransform: "uppercase", marginBottom: "0.4rem" }}>
@@ -346,110 +512,9 @@ function RankedRow({ ra, index }: {
   );
 }
 
-// ── Run selector ──────────────────────────────────────────────────────────
+// ── Detail panel (right side) ─────────────────────────────────────────────
 
-function RunSelector({ runs, currentId, onChange }: { runs: StoredRun[]; currentId: string; onChange: (id: string) => void }) {
-  const [open, setOpen] = useState(false);
-  const current = runs.find(r => r.id === currentId);
-
-  return (
-    <div style={{ position: "relative", zIndex: 20 }}>
-      <button
-        onClick={() => setOpen(v => !v)}
-        style={{
-          display: "flex", alignItems: "center", gap: "0.5rem",
-          background: T.bgDim, border: `1px solid ${T.border}`,
-          borderRadius: "0.6rem", padding: "0.5rem 0.875rem", cursor: "pointer",
-          fontFamily: T.headline, fontWeight: 700, fontSize: "0.78rem", color: T.inkSoft,
-          transition: "border-color 0.15s, color 0.15s",
-        }}
-        onMouseEnter={e => { e.currentTarget.style.borderColor = T.borderMid; e.currentTarget.style.color = T.ink; }}
-        onMouseLeave={e => { e.currentTarget.style.borderColor = T.border; e.currentTarget.style.color = T.inkSoft; }}
-      >
-        <span style={{ maxWidth: 200, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-          {current ? current.scenario.slice(0, 32) + (current.scenario.length > 32 ? "…" : "") : "Select run"}
-        </span>
-        <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.5">
-          <polyline points="2,4 6,8 10,4"/>
-        </svg>
-      </button>
-
-      <AnimatePresence>
-        {open && (
-          <motion.div
-            initial={{ opacity: 0, y: -8 }} animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: -8 }} transition={{ duration: 0.15 }}
-            style={{
-              position: "absolute", top: "calc(100% + 0.5rem)", left: 0,
-              background: T.bg, border: `1px solid ${T.border}`,
-              borderRadius: "0.75rem", overflow: "hidden",
-              minWidth: 280, maxWidth: 360,
-              boxShadow: "0 16px 48px rgba(13,11,8,0.12)",
-            }}
-          >
-            {runs.map(r => (
-              <button
-                key={r.id}
-                onClick={() => { onChange(r.id); setOpen(false); }}
-                style={{
-                  display: "block", width: "100%", textAlign: "left",
-                  padding: "0.75rem 1rem", cursor: "pointer",
-                  background: r.id === currentId ? T.bgDim : "transparent",
-                  borderBottom: `1px solid ${T.border}`,
-                  transition: "background 0.1s",
-                  fontFamily: T.body, fontSize: "0.78rem",
-                  color: r.id === currentId ? T.ink : T.inkSoft,
-                  border: "none",
-                }}
-                onMouseEnter={e => { if (r.id !== currentId) e.currentTarget.style.background = T.bgDim; }}
-                onMouseLeave={e => { if (r.id !== currentId) e.currentTarget.style.background = "transparent"; }}
-              >
-                <span style={{ display: "block", fontFamily: T.headline, fontWeight: 700, fontSize: "0.78rem", color: r.id === currentId ? T.gold : T.ink, marginBottom: "0.15rem", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
-                  {r.scenario.slice(0, 44)}{r.scenario.length > 44 ? "…" : ""}
-                </span>
-                <span style={{ fontFamily: T.label, fontSize: "0.48rem", letterSpacing: "0.18em", color: T.inkFaint }}>
-                  {new Date(r.timestamp).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" })} · {r.id}
-                </span>
-              </button>
-            ))}
-          </motion.div>
-        )}
-      </AnimatePresence>
-    </div>
-  );
-}
-
-// ── Main content ──────────────────────────────────────────────────────────
-
-function AnalyticsContent() {
-  const searchParams = useSearchParams();
-  const requestedId = searchParams.get("id");
-
-  const [allRuns, setAllRuns] = useState<StoredRun[]>([]);
-  const [run, setRun] = useState<StoredRun | null>(null);
-  const [selectedId, setSelectedId] = useState<string>("");
-
-  useEffect(() => {
-    const load = async () => {
-      const runs = await getAllRuns();
-      setAllRuns(runs);
-      let target: StoredRun | null = null;
-      if (requestedId) {
-        target = await getRunById(requestedId) ?? runs[0] ?? null;
-      } else {
-        target = runs[0] ?? null;
-      }
-      setRun(target);
-      setSelectedId(target?.id ?? "");
-    };
-    load();
-  }, [requestedId]);
-
-  function handleRunChange(id: string) {
-    setSelectedId(id);
-    setRun(allRuns.find(r => r.id === id) ?? null);
-  }
-
+function DetailPanel({ run }: { run: StoredRun | null }) {
   const simulations = run?.qualResult?.simulations ?? [];
   const comparative: ComparativeSummary | null = run?.qualResult?.comparative_summary ?? null;
   const totalTurns = simulations.reduce((s, sim) => s + countTurns(sim), 0);
@@ -459,92 +524,74 @@ function AnalyticsContent() {
   const completionPct = simulations.length > 0 ? (completed / simulations.length) * 100 : 0;
   const hasData = simulations.length > 0;
 
-  return (
-    <div style={{ minHeight: "100vh", background: T.bg, color: T.ink, overflowX: "hidden" }}>
-      <TopNav />
-
-      <div style={{ maxWidth: 1280, margin: "0 auto", padding: "6.5rem 2.5rem 6rem" }}>
-
-        {/* ── Nav row ───────────────────────────────────────────── */}
-        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: "2.5rem", flexWrap: "wrap", gap: "1rem" }}>
+  if (!run) {
+    return (
+      <div style={{ display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", height: "100%", minHeight: 400, gap: "1.5rem", textAlign: "center" }}>
+        <div style={{ width: 60, height: 60, borderRadius: "50%", border: `1px solid ${T.border}`, display: "flex", alignItems: "center", justifyContent: "center" }}>
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke={T.inkFaint} strokeWidth="1.5" strokeLinecap="round">
+            <path d="M3 3v18h18"/><path d="M18 17V9"/><path d="M13 17V5"/><path d="M8 17v-3"/>
+          </svg>
+        </div>
+        <div>
+          <p style={{ fontFamily: T.headline, fontWeight: 800, fontSize: "1.1rem", color: T.ink, marginBottom: "0.5rem" }}>
+            No simulation data yet
+          </p>
+          <p style={{ fontFamily: T.body, fontSize: "0.82rem", color: T.inkSoft, marginBottom: "1.5rem" }}>
+            Run a simulation to start building your archive.
+          </p>
           <Link
-            href="/repository"
+            href="/simulate"
             style={{
-              display: "inline-flex", alignItems: "center", gap: "0.4rem",
-              fontFamily: T.label, fontSize: "0.58rem", letterSpacing: "0.22em",
-              color: T.inkFaint, textDecoration: "none", textTransform: "uppercase",
-              transition: "color 0.15s",
+              background: T.ink, color: T.bg, padding: "0.75rem 2rem",
+              borderRadius: "0.5rem", fontFamily: T.headline, fontWeight: 800,
+              fontSize: "0.85rem", letterSpacing: "-0.02em", textDecoration: "none",
+              display: "inline-block", transition: "background 0.15s, transform 0.15s",
             }}
-            onMouseEnter={e => (e.currentTarget.style.color = T.inkSoft)}
-            onMouseLeave={e => (e.currentTarget.style.color = T.inkFaint)}
+            onMouseEnter={e => { e.currentTarget.style.background = "#2A2724"; e.currentTarget.style.transform = "translateY(-1px)"; }}
+            onMouseLeave={e => { e.currentTarget.style.background = T.ink; e.currentTarget.style.transform = "translateY(0)"; }}
           >
-            <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round">
-              <polyline points="8,2 4,6 8,10"/>
-            </svg>
-            Repository
+            Start Simulation →
           </Link>
+        </div>
+      </div>
+    );
+  }
 
-          {allRuns.length > 1 && selectedId && (
-            <RunSelector runs={allRuns} currentId={selectedId} onChange={handleRunChange} />
+  return (
+    <AnimatePresence mode="wait">
+      <motion.div
+        key={run.id}
+        initial={{ opacity: 0, y: 12 }}
+        animate={{ opacity: 1, y: 0 }}
+        exit={{ opacity: 0, y: -8 }}
+        transition={{ duration: 0.35, ease: [0.16, 1, 0.3, 1] }}
+      >
+        {/* Header */}
+        <div style={{ marginBottom: "2rem" }}>
+          <p style={{ fontFamily: T.label, fontSize: "0.52rem", letterSpacing: "0.44em", color: T.inkFaint, textTransform: "uppercase", marginBottom: "0.5rem" }}>
+            {`Run ${run.id} · ${formatDate(run.timestamp)}`}
+          </p>
+          <h2 style={{ fontFamily: T.headline, fontWeight: 800, fontSize: "clamp(1.4rem, 3vw, 2.25rem)", letterSpacing: "-0.04em", color: T.ink, lineHeight: 1.1, marginBottom: "0.75rem" }}>
+            {run.scenario.length > 100 ? run.scenario.slice(0, 100) + "…" : run.scenario}
+          </h2>
+          {run.scenario.length > 100 && (
+            <p style={{ fontFamily: T.body, fontSize: "0.82rem", color: T.inkSoft, lineHeight: 1.75 }}>
+              {run.scenario}
+            </p>
           )}
         </div>
 
-        {/* ── Header ────────────────────────────────────────────── */}
-        <motion.div
-          initial={{ opacity: 0, y: 20 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.7, ease: [0.16, 1, 0.3, 1] }}
-          style={{ marginBottom: "2.5rem", textAlign: "center" }}
-        >
-          <p style={{ fontFamily: T.label, fontSize: "0.52rem", letterSpacing: "0.44em", color: T.inkFaint, textTransform: "uppercase", marginBottom: "0.6rem" }}>
-            {run ? `Run ${run.id} · ${formatDate(run.timestamp)}` : "Strategy Analytics"}
-          </p>
-          <h1 style={{ fontFamily: T.headline, fontWeight: 800, fontSize: "clamp(2.2rem, 5vw, 4rem)", letterSpacing: "-0.046em", color: T.ink, lineHeight: 1.0, marginBottom: "0.5rem" }}>
-            Analytics
-          </h1>
-          {run && (
-            <p style={{ fontFamily: T.body, fontSize: "0.88rem", color: T.inkSoft, lineHeight: 1.75, maxWidth: 600, marginLeft: "auto", marginRight: "auto" }}>
-              {run.scenario.length > 150 ? run.scenario.slice(0, 150) + "…" : run.scenario}
-            </p>
-          )}
-        </motion.div>
-
-        {/* ── No data ───────────────────────────────────────────── */}
         {!hasData && (
-          <motion.div
-            initial={{ opacity: 0 }} animate={{ opacity: 1 }}
-            style={{ display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", minHeight: 360, gap: "1.5rem", textAlign: "center" }}
-          >
-            <div style={{ width: 60, height: 60, borderRadius: "50%", border: `1px solid ${T.border}`, display: "flex", alignItems: "center", justifyContent: "center" }}>
-              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke={T.inkFaint} strokeWidth="1.5" strokeLinecap="round">
-                <path d="M3 3v18h18"/><path d="M18 17V9"/><path d="M13 17V5"/><path d="M8 17v-3"/>
-              </svg>
-            </div>
-            <div>
-              <p style={{ fontFamily: T.headline, fontWeight: 800, fontSize: "1.1rem", color: T.ink, marginBottom: "0.5rem" }}>
-                No simulation data yet
-              </p>
-              <p style={{ fontFamily: T.body, fontSize: "0.82rem", color: T.inkSoft, marginBottom: "1.5rem" }}>
-                Run a simulation from the Simulate tab to populate this dashboard.
-              </p>
-              <Link
-                href="/simulate"
-                style={{
-                  background: T.ink, color: T.bg, padding: "0.75rem 2rem",
-                  borderRadius: "0.5rem", fontFamily: T.headline, fontWeight: 800,
-                  fontSize: "0.85rem", letterSpacing: "-0.02em", textDecoration: "none",
-                  display: "inline-block", transition: "background 0.15s, transform 0.15s",
-                }}
-                onMouseEnter={e => { e.currentTarget.style.background = "#2A2724"; e.currentTarget.style.transform = "translateY(-1px)"; }}
-                onMouseLeave={e => { e.currentTarget.style.background = T.ink; e.currentTarget.style.transform = "translateY(0)"; }}
-              >
-                Start Simulation →
-              </Link>
-            </div>
-          </motion.div>
+          <div style={{ display: "flex", alignItems: "center", gap: "0.75rem", padding: "1.25rem", background: "rgba(140,106,58,0.08)", border: "1px solid rgba(140,106,58,0.18)", borderRadius: "0.75rem" }}>
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke={T.gold} strokeWidth="1.8" strokeLinecap="round">
+              <circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/>
+            </svg>
+            <p style={{ fontFamily: T.body, fontSize: "0.8rem", color: T.inkSoft }}>
+              This run has no variant data — it may have been interrupted.
+            </p>
+          </div>
         )}
 
-        {/* ── Dashboard ─────────────────────────────────────────── */}
         {hasData && (
           <>
             {/* KPI row */}
@@ -560,7 +607,7 @@ function AnalyticsContent() {
               />
             </div>
 
-            {/* ── Bar chart + donut ──────────────────────────────── */}
+            {/* Bar chart + donut */}
             <motion.div
               initial={{ opacity: 0, y: 20 }}
               animate={{ opacity: 1, y: 0 }}
@@ -592,7 +639,7 @@ function AnalyticsContent() {
               </div>
             </motion.div>
 
-            {/* ── Variant cards ──────────────────────────────────── */}
+            {/* Variant cards */}
             <div style={{ marginBottom: "1.5rem" }}>
               <div style={{ marginBottom: "1rem", display: "flex", alignItems: "center", gap: "1rem" }}>
                 <p style={{ fontFamily: T.headline, fontWeight: 800, fontSize: "1.05rem", color: T.ink, letterSpacing: "-0.03em" }}>
@@ -607,7 +654,7 @@ function AnalyticsContent() {
               </div>
             </div>
 
-            {/* ── Ranked strategies ──────────────────────────────── */}
+            {/* Ranked strategies */}
             {comparative && comparative.ranked_approaches.length > 0 && (
               <motion.div
                 initial={{ opacity: 0, y: 20 }}
@@ -636,7 +683,7 @@ function AnalyticsContent() {
               </motion.div>
             )}
 
-            {/* ── Common failures + next experiment ─────────────── */}
+            {/* Common failures + next experiment */}
             {comparative && (
               <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "1rem", marginBottom: "1.5rem" }}>
                 {comparative.common_failure_modes.length > 0 && (
@@ -692,8 +739,8 @@ function AnalyticsContent() {
               </div>
             )}
 
-            {/* ── Synthesis summary ──────────────────────────────── */}
-            {run?.qualSummary && (
+            {/* Synthesis summary */}
+            {run.qualSummary && (
               <motion.div
                 initial={{ opacity: 0, y: 16 }} animate={{ opacity: 1, y: 0 }}
                 transition={{ duration: 0.5, delay: 0.45 }}
@@ -708,13 +755,13 @@ function AnalyticsContent() {
               </motion.div>
             )}
 
-            {/* ── Footer ────────────────────────────────────────── */}
+            {/* Footer */}
             <div style={{ paddingTop: "2rem", borderTop: `1px solid ${T.border}`, display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "1rem" }}>
               <div style={{ display: "flex", gap: "2rem", flexWrap: "wrap" }}>
                 {[
                   { text: `${simulations.length} variants` },
                   { text: `${totalTurns} turns` },
-                  { text: run ? new Date(run.timestamp).toLocaleString() : "—" },
+                  { text: new Date(run.timestamp).toLocaleString() },
                 ].map(({ text }) => (
                   <span key={text} style={{ fontFamily: T.label, fontSize: "0.5rem", letterSpacing: "0.22em", color: T.inkFaint, textTransform: "uppercase" }}>
                     {text}
@@ -727,12 +774,223 @@ function AnalyticsContent() {
             </div>
           </>
         )}
-      </div>
+      </motion.div>
+    </AnimatePresence>
+  );
+}
 
-      {/* Footer */}
-      <footer style={{ borderTop: `1px solid ${T.border}`, textAlign: "center", padding: "1.5rem", fontFamily: T.label, fontSize: "0.52rem", letterSpacing: "0.32em", color: T.inkFaint, textTransform: "uppercase", background: T.bgDim }}>
-        Meridian &nbsp;·&nbsp; Strategy Simulation Engine &nbsp;·&nbsp; 2026
-      </footer>
+// ── Main content ──────────────────────────────────────────────────────────
+
+function AnalyticsContent() {
+  const searchParams = useSearchParams();
+  const router = useRouter();
+  const requestedId = searchParams.get("id");
+
+  const [allRuns, setAllRuns] = useState<StoredRun[]>([]);
+  const [selectedRun, setSelectedRun] = useState<StoredRun | null>(null);
+  const [confirmClear, setConfirmClear] = useState(false);
+  const detailRef = useRef<HTMLDivElement>(null);
+
+  const loadRuns = useCallback(async () => {
+    const runs = await getAllRuns();
+    setAllRuns(runs);
+    const targetId = requestedId ?? runs[0]?.id ?? null;
+    const target = runs.find(r => r.id === targetId) ?? runs[0] ?? null;
+    setSelectedRun(target);
+  }, [requestedId]);
+
+  useEffect(() => { loadRuns(); }, [loadRuns]);
+
+  function handleSelect(run: StoredRun) {
+    setSelectedRun(run);
+    router.replace(`/analytics?id=${run.id}`, { scroll: false });
+    detailRef.current?.scrollTo({ top: 0, behavior: "smooth" });
+  }
+
+  async function handleDelete(id: string) {
+    await deleteRun(id);
+    const runs = await getAllRuns();
+    setAllRuns(runs);
+    if (selectedRun?.id === id) {
+      const next = runs[0] ?? null;
+      setSelectedRun(next);
+      if (next) router.replace(`/analytics?id=${next.id}`, { scroll: false });
+      else router.replace("/analytics", { scroll: false });
+    }
+  }
+
+  async function handleClearAll() {
+    await clearRuns();
+    setAllRuns([]);
+    setSelectedRun(null);
+    setConfirmClear(false);
+    router.replace("/analytics", { scroll: false });
+  }
+
+  // Aggregate sidebar stats
+  const totalRuns = allRuns.length;
+  const totalVariants = allRuns.reduce((s, r) => s + (r.qualResult?.simulations?.length ?? 0), 0);
+  const completedVariants = allRuns.reduce((s, r) => s + (r.qualResult?.simulations?.filter(s => s.status === "completed").length ?? 0), 0);
+  const passRate = totalVariants > 0 ? Math.round((completedVariants / totalVariants) * 100) : null;
+
+  return (
+    <div style={{ minHeight: "100vh", background: T.bg, color: T.ink }}>
+      <TopNav />
+
+      <div style={{
+        display: "grid",
+        gridTemplateColumns: "320px 1fr",
+        height: "100vh",
+        paddingTop: "4rem",
+      }}>
+        {/* ── Left sidebar ─────────────────────────────────────── */}
+        <div style={{
+          borderRight: `1px solid ${T.border}`,
+          display: "flex",
+          flexDirection: "column",
+          overflow: "hidden",
+        }}>
+          {/* Sidebar header */}
+          <div style={{
+            padding: "1.5rem 1.25rem 1rem",
+            borderBottom: `1px solid ${T.border}`,
+            flexShrink: 0,
+          }}>
+            <p style={{ fontFamily: T.label, fontSize: "0.5rem", letterSpacing: "0.38em", color: T.inkFaint, textTransform: "uppercase", marginBottom: "0.4rem" }}>
+              Simulation Archive
+            </p>
+            <h1 style={{ fontFamily: T.headline, fontWeight: 800, fontSize: "1.5rem", letterSpacing: "-0.04em", color: T.ink, lineHeight: 1, marginBottom: "1rem" }}>
+              Analytics
+            </h1>
+
+            {/* Aggregate stats */}
+            {totalRuns > 0 && (
+              <div style={{ display: "flex", gap: "0.75rem", flexWrap: "wrap", marginBottom: "0.75rem" }}>
+                {[
+                  { value: totalRuns.toString(), label: "runs" },
+                  { value: totalVariants.toString(), label: "variants" },
+                  { value: passRate !== null ? `${passRate}%` : "—", label: "pass rate", accent: passRate !== null ? (passRate > 60 ? T.green : passRate > 30 ? T.gold : T.red) : undefined },
+                ].map(({ value, label, accent }) => (
+                  <div key={label} style={{ background: T.bgDim, border: `1px solid ${T.border}`, borderRadius: "0.5rem", padding: "0.4rem 0.65rem" }}>
+                    <span style={{ fontFamily: T.headline, fontWeight: 800, fontSize: "0.9rem", color: accent ?? T.ink, letterSpacing: "-0.03em" }}>
+                      {value}
+                    </span>
+                    <span style={{ fontFamily: T.label, fontSize: "0.44rem", letterSpacing: "0.16em", color: T.inkFaint, textTransform: "uppercase", marginLeft: "0.3rem" }}>
+                      {label}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {/* New simulation link */}
+            <Link
+              href="/simulate"
+              style={{
+                display: "flex", alignItems: "center", justifyContent: "center", gap: "0.4rem",
+                width: "100%", padding: "0.55rem", borderRadius: "0.6rem",
+                background: T.ink, color: T.bg,
+                fontFamily: T.headline, fontWeight: 700, fontSize: "0.75rem", letterSpacing: "-0.01em",
+                textDecoration: "none", transition: "background 0.15s",
+              }}
+              onMouseEnter={e => (e.currentTarget.style.background = "#2A2724")}
+              onMouseLeave={e => (e.currentTarget.style.background = T.ink)}
+            >
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
+                <line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/>
+              </svg>
+              New Simulation
+            </Link>
+          </div>
+
+          {/* Run list */}
+          <div style={{ flex: 1, overflowY: "auto", padding: "0.75rem 0.875rem" }}>
+            {allRuns.length === 0 ? (
+              <div style={{ display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", height: "100%", gap: "0.75rem", textAlign: "center", padding: "2rem 0" }}>
+                <div style={{ width: 40, height: 40, borderRadius: "50%", border: `1px solid ${T.border}`, display: "flex", alignItems: "center", justifyContent: "center" }}>
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke={T.inkFaint} strokeWidth="1.5" strokeLinecap="round">
+                    <circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="16"/><line x1="8" y1="12" x2="16" y2="12"/>
+                  </svg>
+                </div>
+                <p style={{ fontFamily: T.body, fontSize: "0.76rem", color: T.inkFaint, lineHeight: 1.6 }}>
+                  No simulations yet.<br />Run one to start.
+                </p>
+              </div>
+            ) : (
+              <AnimatePresence>
+                {allRuns.map((run, i) => (
+                  <motion.div
+                    key={run.id}
+                    initial={{ opacity: 0, x: -12 }}
+                    animate={{ opacity: 1, x: 0 }}
+                    exit={{ opacity: 0, x: -12 }}
+                    transition={{ duration: 0.3, delay: i * 0.04, ease: [0.16, 1, 0.3, 1] }}
+                  >
+                    <SidebarRunItem
+                      run={run}
+                      isSelected={selectedRun?.id === run.id}
+                      onSelect={() => handleSelect(run)}
+                      onDelete={handleDelete}
+                    />
+                  </motion.div>
+                ))}
+              </AnimatePresence>
+            )}
+          </div>
+
+          {/* Sidebar footer */}
+          {allRuns.length > 0 && (
+            <div style={{ padding: "0.875rem 1.25rem", borderTop: `1px solid ${T.border}`, flexShrink: 0 }}>
+              {confirmClear ? (
+                <div style={{ display: "flex", gap: "0.5rem" }}>
+                  <button
+                    onClick={handleClearAll}
+                    style={{
+                      flex: 1, background: T.redDim, border: `1px solid ${T.red}44`, borderRadius: "0.45rem",
+                      color: T.red, fontFamily: T.label, fontSize: "0.54rem", letterSpacing: "0.14em",
+                      padding: "0.4rem", cursor: "pointer", textTransform: "uppercase",
+                    }}
+                  >
+                    Delete All
+                  </button>
+                  <button
+                    onClick={() => setConfirmClear(false)}
+                    style={{
+                      flex: 1, background: "transparent", border: `1px solid ${T.border}`, borderRadius: "0.45rem",
+                      color: T.inkSoft, fontFamily: T.label, fontSize: "0.54rem", letterSpacing: "0.14em",
+                      padding: "0.4rem", cursor: "pointer", textTransform: "uppercase",
+                    }}
+                  >
+                    Cancel
+                  </button>
+                </div>
+              ) : (
+                <button
+                  onClick={() => setConfirmClear(true)}
+                  style={{
+                    width: "100%", background: "transparent", border: `1px solid ${T.border}`, borderRadius: "0.45rem",
+                    color: T.inkFaint, fontFamily: T.label, fontSize: "0.54rem", letterSpacing: "0.18em",
+                    padding: "0.45rem", cursor: "pointer", textTransform: "uppercase",
+                    transition: "color 0.15s, border-color 0.15s",
+                  }}
+                  onMouseEnter={e => { e.currentTarget.style.color = T.red; e.currentTarget.style.borderColor = T.red + "55"; }}
+                  onMouseLeave={e => { e.currentTarget.style.color = T.inkFaint; e.currentTarget.style.borderColor = T.border; }}
+                >
+                  Clear All
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+
+        {/* ── Right detail panel ────────────────────────────── */}
+        <div
+          ref={detailRef}
+          style={{ overflowY: "auto", padding: "2.5rem 3rem 4rem" }}
+        >
+          <DetailPanel run={selectedRun} />
+        </div>
+      </div>
     </div>
   );
 }
