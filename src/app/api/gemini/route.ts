@@ -9,16 +9,7 @@ interface UploadedFile {
   mimeType: string;
 }
 
-const SYSTEM_PROMPT = `You are a strategic scenario synthesis engine. Given documents provided by the user, extract and synthesize a rich, detailed strategic scenario description suitable for a multi-agent simulation engine.
-
-Your output must be a single coherent scenario paragraph (150-300 words) that:
-- Describes the organization, players, or entities involved
-- States the core challenge, tension, or objective
-- Mentions key constraints (time, budget, competitive landscape, resources)
-- Frames it as a situation that multiple strategic agents could debate and analyze
-- Avoids jargon and is written in clear business/strategic language
-
-Return ONLY the scenario text. No headings, no bullet points, no preamble like "Here is the scenario:" — just the scenario paragraph itself.`;
+const SYSTEM_PROMPT = `From the user's documents, write one strategic scenario paragraph (about 90–140 words): who is involved, the central conflict or goal, and one or two hard constraints (time, money, competition, or resources). Plain, concrete language—interesting enough that multiple advisors could disagree on what to do. Output only that paragraph—no title, bullets, or preamble.`;
 
 export async function POST(req: NextRequest) {
   const apiKey = process.env.ANTHROPIC_API_KEY;
@@ -47,12 +38,12 @@ export async function POST(req: NextRequest) {
     .map((f) => `--- File: ${f.name} ---\n${f.content}`)
     .join("\n\n");
 
-  const userPrompt = `Here are the uploaded documents:\n\n${filesSummary}\n\nSynthesize these into a strategic simulation scenario.`;
+  const userPrompt = `Documents:\n\n${filesSummary}\n\n→ One scenario paragraph.`;
 
   try {
     const message = await client.messages.create({
       model: "claude-haiku-4-5",
-      max_tokens: 1024,
+      max_tokens: 384,
       system: SYSTEM_PROMPT,
       messages: [{ role: "user", content: userPrompt }],
     });

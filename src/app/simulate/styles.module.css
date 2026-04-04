@@ -375,26 +375,30 @@
 }
 
 .btnReset {
-  display: flex;
+  display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 5px;
   padding: 5px 10px;
   border-radius: 8px;
-  border: 1px solid var(--cream-deep);
+  border: 1px solid #E3DDD4;
   background: white;
   font-size: 0.72rem;
   font-weight: 600;
-  font-family: var(--font-headline, sans-serif);
-  color: var(--ink);
+  font-family: var(--font-headline, "Plus Jakarta Sans", sans-serif);
+  color: #0D0B08;
   cursor: pointer;
   transition: background 0.15s, border-color 0.15s;
   flex-shrink: 0;
+  line-height: 1;
+  white-space: nowrap;
 }
-.btnReset:hover { background: var(--cream-dim); border-color: var(--gold-light); }
+.btnReset:hover { background: #EDE8DF; border-color: #C9913A; }
 
 .btnStop {
-  display: flex;
+  display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 5px;
   padding: 5px 10px;
   border-radius: 8px;
@@ -402,13 +406,15 @@
   background: rgba(201,145,58,0.08);
   font-size: 0.72rem;
   font-weight: 600;
-  font-family: var(--font-headline, sans-serif);
-  color: var(--gold-light);
+  font-family: var(--font-headline, "Plus Jakarta Sans", sans-serif);
+  color: #C9913A;
   cursor: pointer;
   transition: background 0.15s, border-color 0.15s;
   flex-shrink: 0;
+  line-height: 1;
+  white-space: nowrap;
 }
-.btnStop:hover { background: rgba(201,145,58,0.18); border-color: var(--gold-light); }
+.btnStop:hover { background: rgba(201,145,58,0.18); border-color: #C9913A; }
 
 /* ── Terminal in sidebar ─────────────────────────────────────────────── */
 

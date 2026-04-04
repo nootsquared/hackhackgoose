@@ -232,7 +232,7 @@ export default function SimulatePage() {
                 animate={{ y: 0, opacity: 1 }}
                 transition={{ delay: 0.1 }}
               >
-                Upload documents, let Claude synthesize a scenario, then watch a live
+                Upload documents, let Vaultr synthesize a scenario, then watch a live
                 multi-agent debate unfold.
               </motion.p>
 
@@ -312,7 +312,7 @@ export default function SimulatePage() {
                     <span className={styles.scenarioLabel}>Generated Scenario</span>
                     <textarea
                       className={styles.scenarioTextarea}
-                      value={geminiLoading ? "Claude is reading your files…" : sim.scenario}
+                      value={geminiLoading ? "Vaultr is reading your files…" : sim.scenario}
                       onChange={e => sim.setScenario(e.target.value)}
                       readOnly={geminiLoading}
                       placeholder="Scenario will appear here…"
@@ -335,7 +335,7 @@ export default function SimulatePage() {
                 >
                   {geminiLoading
                     ? <><div className={styles.spinner} /> Generating…</>
-                    : <><ClaudeIcon /> Generate with Claude</>}
+                    : <><VaultrIcon /> Generate with Vaultr</>}
                 </button>
 
                 <button
@@ -398,23 +398,29 @@ export default function SimulatePage() {
             <div className={styles.sidebar}>
               {/* Header */}
               <div className={styles.sidebarHeader}>
-                <span className={styles.sidebarTitle}>Meridian</span>
-                <span className={styles.sidebarStatus}>
-                  <span className={`${styles.statusDot} ${styles[sim.runStatus]}`} />
-                  {sim.runStatus === "running" ? "Running"
-                    : sim.runStatus === "done"  ? "Complete"
-                    : sim.runStatus === "error" ? "Error"
-                    : "Ready"}
-                </span>
-                {/* Stop button — only visible while running */}
-                {sim.runStatus === "running" && (
-                  <button className={styles.btnStop} onClick={sim.stopSimulation}>
-                    ■ Stop
+                <div className={styles.sidebarHeaderLeft}>
+                  <span className={styles.sidebarTitle}>Meridian</span>
+                  <span className={styles.sidebarStatus}>
+                    <span className={`${styles.statusDot} ${styles[sim.runStatus]}`} />
+                    {sim.runStatus === "running" ? "Running"
+                      : sim.runStatus === "done"  ? "Complete"
+                      : sim.runStatus === "error" ? "Error"
+                      : "Ready"}
+                  </span>
+                </div>
+                <div className={styles.sidebarHeaderRight}>
+                  {sim.runStatus === "running" && (
+                    <button className={styles.btnStop} onClick={sim.stopSimulation}>
+                      <svg width="7" height="7" viewBox="0 0 7 7" fill="currentColor" aria-hidden>
+                        <rect width="7" height="7" rx="1.5"/>
+                      </svg>
+                      Stop
+                    </button>
+                  )}
+                  <button className={styles.btnReset} onClick={sim.resetSimulation}>
+                    ← New
                   </button>
-                )}
-                <button className={styles.btnReset} onClick={sim.resetSimulation}>
-                  ← New
-                </button>
+                </div>
               </div>
 
               {/* Terminal */}
@@ -499,10 +505,11 @@ export default function SimulatePage() {
   );
 }
 
-function ClaudeIcon() {
+function VaultrIcon() {
   return (
     <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden>
-      <path d="M12 2a10 10 0 1 0 10 10A10 10 0 0 0 12 2zm-1 14H9V8h2zm4 0h-2V8h2z" opacity="0.85"/>
+      <rect x="3" y="11" width="18" height="11" rx="2" ry="2" opacity="0.85"/>
+      <path d="M7 11V7a5 5 0 0 1 10 0v4" opacity="0.85"/>
     </svg>
   );
 }
