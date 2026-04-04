@@ -27,4 +27,5 @@ Rules:
 - grounding_facts must only contain facts present in or directly inferable from the input. Mark anything uncertain as "possibly: ...".
 - success_rubric must reflect the user's stated goal, not a generic outcome.
 - Do not add any scenario-specific knowledge not present in the input.
+- GOAL FEASIBILITY CHECK (apply last): Identify which actor in your list can directly cause the success_rubric outcome (e.g., issue an offer, approve a request, grant a resource). If none can, you MUST add exactly one minimal role that can — infer the most natural real-world gatekeeper (e.g. "Recruiter" for an internship offer, "Hiring Manager" for a job, "Investor" for funding, "Editor" for a publication). Keep this added actor to one entry only and do not expand the rest of the cast beyond 6 total.
 - Return ONLY the JSON object.
