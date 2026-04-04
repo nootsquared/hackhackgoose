@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import { Geist, Geist_Mono } from "next/font/google";
+import { AuthButton } from "@/components/AuthButton";
 import "./globals.css";
 
 const geistSans = Geist({
@@ -27,7 +28,15 @@ export default function RootLayout({
       lang="en"
       className={`${geistSans.variable} ${geistMono.variable} h-full antialiased`}
     >
-      <body className="min-h-full flex flex-col">{children}</body>
+      <body className="min-h-full flex flex-col">
+        <header
+          className="flex shrink-0 items-center justify-end gap-3 border-b border-white/10 px-6 py-3"
+          style={{ background: "#042C53" }}
+        >
+          <AuthButton />
+        </header>
+        {children}
+      </body>
     </html>
   );
 }
