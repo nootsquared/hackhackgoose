@@ -77,7 +77,7 @@ export interface StoredRun {
   id: string;
   timestamp: number;
   scenario: string;
-  goal: string;
+  context: string;
   qualResult: QualitativeRunResult | null;
   qualSummary: string;
 }

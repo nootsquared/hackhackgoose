@@ -225,9 +225,9 @@ export default function RepositoryPage() {
                         </h3>
                         <span className="text-xs font-[family-name:var(--font-label)] text-outline">{formatDate(run.timestamp)}</span>
                       </div>
-                      {run.goal && (
+                      {run.context && (
                         <p className="text-[10px] font-bold text-primary font-[family-name:var(--font-label)] uppercase tracking-widest mb-1">
-                          Goal: {run.goal.slice(0, 50)}{run.goal.length > 50 ? "…" : ""}
+                          Context: {run.context.slice(0, 50)}{run.context.length > 50 ? "…" : ""}
                         </p>
                       )}
                       <p className="text-sm text-on-surface-variant mb-4 leading-snug">

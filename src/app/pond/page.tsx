@@ -75,7 +75,6 @@ function initials(name: string) {
 export default function PondPage() {
   // Form
   const [scenario, setScenario] = useState("");
-  const [goal, setGoal] = useState("");
 
   // Status
   const [status, setStatus] = useState<RunStatus>("idle");
@@ -93,7 +92,6 @@ export default function PondPage() {
   const [comparativeSummary, setComparativeSummary] = useState<string>("");
 
   const scenarioRef = useRef("");
-  const goalRef = useRef("");
   const feedIdRef = useRef(0);
   const qualSummaryRef = useRef("");
   const runIdRef = useRef("");
@@ -134,7 +132,7 @@ export default function PondPage() {
       id: runIdRef.current || `qual-${Date.now()}`,
       timestamp: Date.now(),
       scenario: scenarioRef.current,
-      goal: goalRef.current,
+      context: scenarioRef.current,
       qualResult,
       qualSummary: qualSummaryRef.current,
     });
@@ -146,7 +144,6 @@ export default function PondPage() {
     if (!scenario.trim()) return;
 
     scenarioRef.current = scenario;
-    goalRef.current = goal;
     qualSummaryRef.current = "";
     runIdRef.current = "";
 
@@ -300,7 +297,7 @@ export default function PondPage() {
                   </div>
                   <div className="relative z-10">
                     <h1 className="text-4xl font-[family-name:var(--font-headline)] font-extrabold text-primary tracking-tighter mb-2">
-                      Strategy Pond Engine
+                      Marketing Simulation Engine
                     </h1>
                     <span className="font-[family-name:var(--font-label)] bg-tertiary-container text-on-tertiary-container px-3 py-1 rounded-full text-xs font-bold shadow-sm">
                       READY TO SIMULATE
@@ -311,7 +308,7 @@ export default function PondPage() {
                           groups
                         </span>
                         <p className="font-[family-name:var(--font-headline)] font-bold text-on-surface-variant">
-                          Configure your scenario and launch the agent simulation
+                          Paste your brand context to simulate public sentiment
                         </p>
                       </div>
                     </div>
@@ -319,9 +316,9 @@ export default function PondPage() {
                 </div>
                 <div className="grid grid-cols-3 gap-6">
                   {[
-                    { label: "Agent Turns", color: "tertiary" },
-                    { label: "Strategy Variants", color: "primary" },
-                    { label: "Synthesis", color: "secondary" },
+                    { label: "Public Reactions", color: "tertiary" },
+                    { label: "Campaign Strategies", color: "primary" },
+                    { label: "Sentiment Analysis", color: "secondary" },
                   ].map(({ label, color }) => (
                     <div
                       key={label}
@@ -345,11 +342,11 @@ export default function PondPage() {
                   </div>
                   <header className="relative z-10">
                     <h2 className="text-2xl font-[family-name:var(--font-headline)] font-extrabold text-on-background tracking-tight mb-1">
-                      Simulation Parameters
+                      Brand Context
                     </h2>
                     <div className="h-1 w-12 bg-primary rounded-full mb-2" />
                     <p className="text-xs text-on-surface-variant font-[family-name:var(--font-label)]">
-                      Define the scenario for multi-agent qualitative analysis.
+                      Describe your company or product. The simulation auto-generates 8–14 consumer personas across demographic clusters and tests 3 campaign strategies.
                     </p>
                   </header>
 
@@ -357,32 +354,14 @@ export default function PondPage() {
                     <div className="flex flex-col gap-2">
                       <label className="flex items-center justify-between px-1">
                         <span className="font-[family-name:var(--font-label)] text-[11px] font-bold text-primary uppercase tracking-widest">
-                          Target Outcome / Scenario
+                          Company / Product Context
                         </span>
                       </label>
                       <textarea
-                        className="w-full bg-surface-container-lowest border-none rounded-xl p-4 text-sm text-on-surface shadow-sm focus:ring-2 focus:ring-primary min-h-[100px] resize-none outline-none"
-                        placeholder="e.g. A restaurant with 3.2★ wants to become the top-rated spot in 12 weeks. $8k budget, 15 competitors..."
+                        className="w-full bg-surface-container-lowest border-none rounded-xl p-4 text-sm text-on-surface shadow-sm focus:ring-2 focus:ring-primary min-h-[140px] resize-none outline-none"
+                        placeholder="e.g. Lumio is a DTC sleep-tracking wristband for adults 25–45. $89 price point, 4.1★ avg rating, key differentiator is a 14-day battery and no subscription fee. Competitors include Whoop and Oura. Launching a campaign targeting health-conscious urban professionals."
                         value={scenario}
                         onChange={(e) => setScenario(e.target.value)}
-                      />
-                    </div>
-
-                    <div className="flex flex-col gap-2">
-                      <label className="flex items-center justify-between px-1">
-                        <span className="font-[family-name:var(--font-label)] text-[11px] font-bold text-primary uppercase tracking-widest">
-                          Strategic Objective
-                        </span>
-                        <span className="text-[10px] text-on-surface-variant font-[family-name:var(--font-label)]">
-                          optional — adds focus
-                        </span>
-                      </label>
-                      <input
-                        type="text"
-                        className="w-full bg-surface-container-lowest border-none rounded-xl p-4 text-sm text-on-surface shadow-sm focus:ring-2 focus:ring-primary outline-none"
-                        placeholder="Reach 4.5★ and #1 rank within 12 weeks"
-                        value={goal}
-                        onChange={(e) => setGoal(e.target.value)}
                       />
                     </div>
                   </div>
@@ -393,19 +372,17 @@ export default function PondPage() {
                     disabled={!scenario.trim()}
                   >
                     <span className="text-[10px] uppercase tracking-[0.3em] font-[family-name:var(--font-label)] opacity-80">
-                      Launch Agent Simulation
+                      Simulate Public Sentiment
                     </span>
                     <div className="flex items-center gap-2">
                       <span className="material-symbols-outlined text-lg" style={{ fontVariationSettings: "'FILL' 1" }}>bolt</span>
-                      Ignite Strategy Engine
+                      Launch Campaign Simulation
                     </div>
                   </button>
                 </div>
 
                 <GooseCallout author="Gander Tip!">
-                  Describe your business scenario to launch multi-agent
-                  qualitative analysis. The engine auto-generates 3 strategy
-                  variants and runs each through adversarial dialogue.
+                  Paste in company context — name, product, audience, differentiators, price point. The engine builds a realistic crowd of consumer personas and stress-tests 3 different campaign angles to see which generates positive public sentiment.
                 </GooseCallout>
               </aside>
             </div>
@@ -417,7 +394,7 @@ export default function PondPage() {
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-4">
                   <h2 className="text-2xl font-[family-name:var(--font-headline)] font-extrabold text-primary tracking-tighter">
-                    Strategy Pond Engine
+                    Marketing Simulation Engine
                   </h2>
                   <span className={`font-[family-name:var(--font-label)] px-3 py-1 rounded-full text-xs font-bold shadow-sm ${
                     status === "running" ? "bg-tertiary-container text-on-tertiary-container" :
@@ -445,9 +422,6 @@ export default function PondPage() {
 
               <div className="bg-surface-container-low p-4 rounded-xl border-l-4 border-primary">
                 <p className="text-sm text-on-surface-variant line-clamp-2">{scenario}</p>
-                {goal.trim() && (
-                  <p className="text-xs text-primary font-bold mt-1">Objective: {goal}</p>
-                )}
               </div>
 
               {/* Variant tabs */}
@@ -492,18 +466,18 @@ export default function PondPage() {
                 <div className="flex items-center gap-3 p-4 border-b border-outline-variant/10">
                   <span className="w-3 h-3 rounded-full bg-tertiary" />
                   <span className="font-[family-name:var(--font-headline)] font-bold text-on-surface">
-                    Agent Dialogue
+                    Public Simulation
                     {activeVariant && variants.find((v) => v.id === activeVariant) && (
                       <span className="text-on-surface-variant font-normal"> — {variants.find((v) => v.id === activeVariant)!.title}</span>
                     )}
                   </span>
                   <span className="font-[family-name:var(--font-label)] text-xs text-on-surface-variant ml-auto">
-                    {agentRoster.length} {agentRoster.length === 1 ? "agent" : "agents"} · {msgCount} {msgCount === 1 ? "turn" : "turns"}
+                    {agentRoster.length} {agentRoster.length === 1 ? "persona" : "personas"} · {msgCount} {msgCount === 1 ? "reaction" : "reactions"}
                   </span>
                 </div>
                 <div ref={feedRef} className="flex-1 overflow-y-auto p-4 space-y-3 custom-scrollbar max-h-[600px]">
                   {filteredFeed.length === 0 && status === "running" && (
-                    <TypingIndicator label="Agents initializing..." />
+                    <TypingIndicator label="Building consumer personas..." />
                   )}
                   {filteredFeed.map((item) => {
                     if (item.kind === "msg") {
@@ -576,7 +550,7 @@ export default function PondPage() {
               {comparativeSummary && (
                 <div className="bg-secondary-container/20 border-2 border-secondary/20 p-6 rounded-xl">
                   <div className="text-[10px] font-bold text-secondary uppercase tracking-widest font-[family-name:var(--font-label)] mb-3">
-                    Variant Ranking
+                    Campaign Strategy Ranking
                   </div>
                   <pre className="text-sm text-on-surface leading-relaxed whitespace-pre-wrap font-[family-name:var(--font-body)]">
                     {comparativeSummary}
@@ -587,19 +561,19 @@ export default function PondPage() {
               {/* Counters */}
               <div className="grid grid-cols-3 gap-6">
                 <div className="bg-tertiary-container/30 p-6 rounded-xl hand-drawn-border rotate-1 text-center">
-                  <p className="font-[family-name:var(--font-label)] text-[10px] text-tertiary uppercase font-bold mb-2">Agent Turns</p>
+                  <p className="font-[family-name:var(--font-label)] text-[10px] text-tertiary uppercase font-bold mb-2">Public Reactions</p>
                   <p className="text-3xl font-extrabold text-on-tertiary-container tracking-tighter font-[family-name:var(--font-headline)]">
                     {msgCount || "--"}
                   </p>
                 </div>
                 <div className="bg-primary-container/30 p-6 rounded-xl hand-drawn-border -rotate-1 text-center">
-                  <p className="font-[family-name:var(--font-label)] text-[10px] text-primary uppercase font-bold mb-2">Variants</p>
+                  <p className="font-[family-name:var(--font-label)] text-[10px] text-primary uppercase font-bold mb-2">Campaign Strategies</p>
                   <p className="text-3xl font-extrabold text-on-primary-container tracking-tighter font-[family-name:var(--font-headline)]">
                     {variantCount > 0 ? `${doneVariants}/${variantCount}` : "--"}
                   </p>
                 </div>
                 <div className="bg-secondary-container/30 p-6 rounded-xl hand-drawn-border rotate-2 text-center border-2 border-secondary/20">
-                  <p className="font-[family-name:var(--font-label)] text-[10px] text-secondary uppercase font-bold mb-2">Agents Active</p>
+                  <p className="font-[family-name:var(--font-label)] text-[10px] text-secondary uppercase font-bold mb-2">Personas Simulated</p>
                   <p className="text-3xl font-extrabold text-on-secondary-container tracking-tighter font-[family-name:var(--font-headline)]">
                     {agentRoster.length || "--"}
                   </p>

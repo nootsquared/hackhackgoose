@@ -132,6 +132,23 @@ body {
   }
 }
 
+/* ── Landing Page Animations ─────────────────────────────────────────── */
+
+@keyframes marquee {
+  from { transform: translateX(0); }
+  to   { transform: translateX(-50%); }
+}
+
+@keyframes blink-gold {
+  0%, 100% { opacity: 1; }
+  50%       { opacity: 0.18; }
+}
+
+@keyframes float-y {
+  0%, 100% { transform: translateY(0px); }
+  50%       { transform: translateY(-6px); }
+}
+
 /* ── Scrollbar ───────────────────────────────────────────────────────── */
 
 .custom-scrollbar::-webkit-scrollbar {

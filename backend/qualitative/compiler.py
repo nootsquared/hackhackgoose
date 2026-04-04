@@ -21,31 +21,32 @@ _PROMPT_PATH = os.path.join(
 _DEFAULT_VARIANTS: list[dict] = [
     {
         "variant_id": "v1",
-        "title": "Direct & Bold",
-        "description": "Lead with the core ask immediately and push for a clear yes/no.",
+        "title": "Emotional Storytelling",
+        "description": "Lead with the human story behind the brand — founder mission, customer transformation, or community impact.",
         "behavior_instructions": (
-            "State your position in the first turn. "
-            "Push for a decision within 4 turns. Do not hedge or over-explain."
+            "The campaign leads with an emotional origin story or customer journey. "
+            "React to the human narrative — does it feel genuine or performative? "
+            "Express whether the story makes you trust or distrust the brand more."
         ),
     },
     {
         "variant_id": "v2",
-        "title": "Consultative",
-        "description": "Build trust first by surfacing the other party's concerns before pitching.",
+        "title": "Social Proof & Testimonials",
+        "description": "Lead with peer validation — reviews, community buzz, influencer endorsements, and word-of-mouth signals.",
         "behavior_instructions": (
-            "Open with a question about their biggest concern. "
-            "Let them talk for 2 turns before presenting your case. "
-            "Adapt your pitch based on what they reveal."
+            "The campaign leans heavily on what other people like you are saying and doing. "
+            "React to the social signals — does the buzz feel authentic or manufactured? "
+            "Express whether seeing others endorse it makes you more or less likely to engage."
         ),
     },
     {
         "variant_id": "v3",
-        "title": "Evidence-First",
-        "description": "Lead with concrete data and proof points to pre-empt skepticism.",
+        "title": "Value & Utility-First",
+        "description": "Lead with concrete benefits, price-to-value ratio, and practical reasons this product solves a real problem.",
         "behavior_instructions": (
-            "Open with a specific number, case study, or reference that supports your position. "
-            "Treat every objection as a request for more evidence. "
-            "Never make a claim without backing it up immediately."
+            "The campaign focuses on what the product actually does and why it is worth the cost. "
+            "React to the functional claims — do they feel credible and relevant to your life? "
+            "Express whether the practical value proposition changes your opinion of the brand."
         ),
     },
 ]
@@ -79,12 +80,15 @@ def _ensure_actor_personality(actor: dict) -> dict:
     """Fill personality defaults for actors that lack them (legacy or partial responses)."""
     if not actor.get("personality_profile"):
         actor["personality_profile"] = [
-            "Direct communicator",
-            "Goal-oriented",
-            "Skeptical of vague promises",
+            "Price-conscious and skeptical of marketing claims",
+            "Relies on peer reviews before making decisions",
+            "Trend-aware but values authenticity over hype",
         ]
     if not actor.get("voice_rules"):
-        actor["voice_rules"] = "Max 2 sentences per turn. Be direct and specific."
+        actor["voice_rules"] = (
+            "One or two sentences max. "
+            "React like a real person on social media — raw, opinionated, no corporate language."
+        )
     return actor
 
 

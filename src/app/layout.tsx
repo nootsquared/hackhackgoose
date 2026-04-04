@@ -46,7 +46,7 @@ export default function RootLayout({
           rel="stylesheet"
         />
       </head>
-      <body className="min-h-full flex flex-col bg-surface text-on-surface font-[family-name:var(--font-body)]">
+      <body suppressHydrationWarning className="min-h-full flex flex-col bg-surface text-on-surface font-[family-name:var(--font-body)]">
         {children}
       </body>
     </html>
