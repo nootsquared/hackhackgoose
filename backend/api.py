@@ -1,15 +1,10 @@
 """
-FastAPI application — unified simulation API.
+FastAPI application — qualitative simulation API.
 
 Qualitative endpoints (dialogue simulation):
   POST /qualitative/runs              — start a qualitative run
   GET  /qualitative/runs/{id}/stream  — SSE stream of dialogue events
   GET  /qualitative/runs/{id}/result  — full result once complete
-
-Quantitative endpoints (MCTS strategy search):
-  POST /runs                          — start an MCTS quantitative run
-  GET  /runs/{id}/stream              — SSE stream of MCTS events
-  GET  /runs/{id}/result              — MCTSRunResult once complete
 
 Utility:
   GET  /health
@@ -29,8 +24,6 @@ from pydantic import BaseModel
 
 from qualitative.attempt_orchestrator import run as orchestrate_qual_run
 from qualitative.schemas import QualitativeRunResult, ScenarioInput, StageEvent
-import mcts_orchestrator
-from schemas import MCTSRunResult, MCTSCompleteEvent
 
 load_dotenv()
 
@@ -44,9 +37,8 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# In-memory stores: run_id → {queue, result, done}
+# In-memory store: run_id → {queue, result, done}
 _qual_runs: dict[str, dict[str, Any]] = {}
-_mcts_runs: dict[str, dict[str, Any]] = {}
 
 
 # ---------------------------------------------------------------------------
@@ -62,18 +54,8 @@ class StartQualRunResponse(BaseModel):
     run_id: str
 
 
-class StartMCTSRunRequest(BaseModel):
-    goal: str
-    seed: str
-    budget: int = 12
-
-
-class StartMCTSRunResponse(BaseModel):
-    run_id: str
-
-
 # ---------------------------------------------------------------------------
-# SSE generator (shared pattern for both pipelines)
+# SSE generator
 # ---------------------------------------------------------------------------
 
 def _sse_generator(store: dict):
@@ -92,7 +74,6 @@ def _sse_generator(store: dict):
             break
         time.sleep(0.1)
         keepalive_counter += 1
-        # Send a comment every 5 seconds to keep the connection alive
         if keepalive_counter >= 50:
             yield ": keepalive\n\n"
             keepalive_counter = 0
@@ -153,71 +134,6 @@ def get_qual_result(run_id: str) -> QualitativeRunResult:
     if run_id not in _qual_runs:
         raise HTTPException(status_code=404, detail="Run not found")
     store = _qual_runs[run_id]
-    if not store["done"]:
-        raise HTTPException(status_code=202, detail="Run still in progress")
-    return store["result"]
-
-
-# ---------------------------------------------------------------------------
-# MCTS quantitative pipeline
-# ---------------------------------------------------------------------------
-
-def _mcts_worker(run_id: str, goal: str, seed: str, budget: int) -> None:
-    store = _mcts_runs[run_id]
-    try:
-        result = mcts_orchestrator.run(
-            goal=goal,
-            seed=seed,
-            budget=budget,
-            event_queue=store["queue"],
-        )
-        store["result"] = result
-    except Exception:
-        err = traceback.format_exc()
-        store["queue"].append(
-            MCTSCompleteEvent(
-                run_id=run_id,
-                best_node_id=None,
-                robust_node_id=None,
-                upside_node_id=None,
-                total_nodes_explored=0,
-                total_nodes_pruned=0,
-                recommendation=f"Run failed: {err}",
-            )
-        )
-    finally:
-        store["done"] = True
-
-
-@app.post("/runs", response_model=StartMCTSRunResponse)
-def start_mcts_run(body: StartMCTSRunRequest) -> StartMCTSRunResponse:
-    run_id = str(uuid.uuid4())[:8]
-    _mcts_runs[run_id] = {"queue": [], "result": None, "done": False}
-    thread = threading.Thread(
-        target=_mcts_worker,
-        args=(run_id, body.goal, body.seed, body.budget),
-        daemon=True,
-    )
-    thread.start()
-    return StartMCTSRunResponse(run_id=run_id)
-
-
-@app.get("/runs/{run_id}/stream")
-def stream_mcts_run(run_id: str) -> StreamingResponse:
-    if run_id not in _mcts_runs:
-        raise HTTPException(status_code=404, detail="Run not found")
-    return StreamingResponse(
-        _sse_generator(_mcts_runs[run_id]),
-        media_type="text/event-stream",
-        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
-    )
-
-
-@app.get("/runs/{run_id}/result")
-def get_mcts_result(run_id: str) -> MCTSRunResult:
-    if run_id not in _mcts_runs:
-        raise HTTPException(status_code=404, detail="Run not found")
-    store = _mcts_runs[run_id]
     if not store["done"]:
         raise HTTPException(status_code=202, detail="Run still in progress")
     return store["result"]

@@ -55,12 +55,32 @@ def synthesize(
     client = get_anthropic_client()
     message = client.messages.create(
         model=get_anthropic_model(),
-        max_tokens=1024,
+        max_tokens=2048,
         system=system_prompt,
         messages=[{"role": "user", "content": user_content}],
         timeout=60.0,
     )
 
     raw = _strip_fences(message.content[0].text.strip())
-    data = json.loads(raw)
+
+    # Attempt to fix truncated JSON by closing any open structures
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError:
+        # Truncated response: try to close open brackets so we get partial data
+        for closing in ["]}", "}", '"}', '"]}', '"]\n}']:
+            try:
+                data = json.loads(raw + closing)
+                break
+            except json.JSONDecodeError:
+                continue
+        else:
+            # Full fallback: return a minimal valid plan extracted from what we have
+            return FinalPlanOutput(
+                steps=[],
+                risks=["Synthesis JSON was malformed — review the transcript manually."],
+                open_questions=[],
+                grounding_citations=[],
+            )
+
     return FinalPlanOutput.model_validate(data)

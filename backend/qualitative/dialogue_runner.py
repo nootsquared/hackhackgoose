@@ -1,13 +1,13 @@
 """
 Core dialogue loop — turn-by-turn multi-agent simulation.
 
-Each agent turn is a SEPARATE LLM call with the full conversation history
-accumulated so far. Agents improvise and react to what was actually said.
+Each agent turn is a separate LLM call with per-actor personality,
+variant-specific strategy instructions, and a compact working-memory digest
+injected into the system prompt.
 
-This module is independently importable without the API layer.
+Turns are kept short (max_tokens=72) so the simulation feels punchy.
 """
 
-import json
 import os
 from collections.abc import Generator
 
@@ -19,6 +19,7 @@ from qualitative.schemas import (
     GoalCheckResult,
     MonitorEvent,
     ScenarioSpec,
+    SimulationVariant,
     StageEvent,
     TurnEvent,
 )
@@ -31,47 +32,55 @@ _PROMPT_PATH = os.path.join(
 
 AnyYield = TurnEvent | MonitorEvent | StageEvent
 
+_NO_MEMORY = "(conversation just started)"
+_NO_VARIANT = "(no specific strategy variant — respond naturally)"
 
-def _load_agent_prompt_template() -> str:
+
+def _load_template() -> str:
     with open(_PROMPT_PATH) as fh:
         return fh.read()
 
 
-def _build_system_prompt(actor: Actor, spec: ScenarioSpec, template: str) -> str:
+def _build_system_prompt(
+    actor: Actor,
+    spec: ScenarioSpec,
+    template: str,
+    variant: SimulationVariant | None,
+    working_memory: str,
+) -> str:
     grounding = "\n".join(f"- {fact}" for fact in spec.grounding_facts)
+    personality = "\n".join(f"- {trait}" for trait in actor.personality_profile) if actor.personality_profile else "- No special traits defined."
+    variant_instructions = variant.behavior_instructions if variant else _NO_VARIANT
+    memory_block = working_memory if working_memory else _NO_MEMORY
     return template.format(
         name=actor.name,
         role=actor.role,
         goal=actor.goal,
         default_stance=actor.default_stance,
+        personality_profile=personality,
+        voice_rules=actor.voice_rules,
         grounding_facts=grounding,
         success_rubric=spec.success_rubric,
+        variant_instructions=variant_instructions,
+        working_memory=memory_block,
     )
 
 
-def _build_messages(
-    actor: Actor,
-    turns: list[DialogueTurn],
-    spec: ScenarioSpec,
-) -> list[dict]:
+def _build_messages(actor: Actor, turns: list[DialogueTurn]) -> list[dict]:
     """
-    Build the Anthropic messages list for this actor's turn.
+    Build the Anthropic messages list for this actor's perspective.
 
-    The conversation history is formatted as alternating user/assistant turns
-    from the perspective of the current speaker: everything the OTHER actors
-    said is "user", and everything this actor previously said is "assistant".
-    This keeps the model in character.
+    Own prior turns are "assistant", everyone else's are "user".
     """
     messages: list[dict] = []
 
     for turn in turns:
-        role = "assistant" if turn.speaker == actor.name else "user"
-        # Prefix non-current speakers so context is clear
-        content = turn.text if turn.speaker == actor.name else f"[{turn.speaker}]: {turn.text}"
-        messages.append({"role": role, "content": content})
+        if turn.speaker == actor.name:
+            messages.append({"role": "assistant", "content": turn.text})
+        else:
+            messages.append({"role": "user", "content": f"[{turn.speaker}]: {turn.text}"})
 
-    # Ensure messages alternate properly: if last message is "assistant"
-    # (meaning this actor just spoke), prepend a dummy user nudge
+    # Anthropic requires last message to be "user" if model has spoken
     if messages and messages[-1]["role"] == "assistant":
         messages.append({"role": "user", "content": "(continue)"})
 
@@ -87,46 +96,54 @@ def _build_messages(
 def run_dialogue(
     spec: ScenarioSpec,
     attempt_id: int,
+    variant: SimulationVariant | None = None,
+    working_memory_callback=None,
 ) -> Generator[AnyYield, None, tuple[list[DialogueTurn], bool]]:
     """
     Run one full dialogue attempt. Yields events as they happen.
 
+    Args:
+        spec:                    The ScenarioSpec for this attempt.
+        attempt_id:              Attempt counter (for event labeling).
+        variant:                 The active SimulationVariant (or None for legacy mode).
+        working_memory_callback: Callable(turns) -> str that returns the current
+                                 working memory digest. Called before each speaker
+                                 turn so actors have fresh context.
+
     Returns (turns, goal_reached) via the generator's return value.
-    Use as:
-        gen = run_dialogue(spec, attempt_id)
-        try:
-            while True:
-                event = next(gen)
-                # handle event
-        except StopIteration as e:
-            turns, goal_reached = e.value
     """
-    template = _load_agent_prompt_template()
+    template = _load_template()
     client = get_anthropic_client()
     model = get_anthropic_model()
+    variant_id = variant.variant_id if variant else None
 
     turns: list[DialogueTurn] = []
     goal_reached = False
     turn_id = 0
+    working_memory = ""
 
     yield StageEvent(
         stage="dialogue_start",
-        message=f"Attempt {attempt_id}: starting dialogue with {len(spec.actors)} actors, max {spec.max_turns} turns.",
+        message=f"Attempt {attempt_id}: {len(spec.actors)} actors, max {spec.max_turns} turns.",
         attempt_id=attempt_id,
+        variant_id=variant_id,
     )
 
-    # Round-robin speaker schedule
     actor_cycle = _make_cycle(spec.actors)
 
     while turn_id < spec.max_turns and not goal_reached:
         actor = next(actor_cycle)
 
-        system_prompt = _build_system_prompt(actor, spec, template)
-        messages = _build_messages(actor, turns, spec)
+        # Refresh working memory before each turn if a callback is provided
+        if working_memory_callback and turns:
+            working_memory = working_memory_callback(turns)
+
+        system_prompt = _build_system_prompt(actor, spec, template, variant, working_memory)
+        messages = _build_messages(actor, turns)
 
         response = client.messages.create(
             model=model,
-            max_tokens=120,
+            max_tokens=72,
             system=system_prompt,
             messages=messages,
             temperature=actor.temperature,
@@ -149,14 +166,15 @@ def run_dialogue(
             turn_id=turn_id,
             speaker=actor.name,
             text=text,
+            variant_id=variant_id,
         )
 
-        # Periodic goal check
         if turn_id % spec.monitor_every_n == 0:
             yield StageEvent(
                 stage="monitor",
                 message=f"Checking goal after turn {turn_id}…",
                 attempt_id=attempt_id,
+                variant_id=variant_id,
             )
             result: GoalCheckResult = check_goal(turns, spec.success_rubric)
             yield MonitorEvent(
@@ -164,6 +182,7 @@ def run_dialogue(
                 reached=result.reached,
                 reason=result.reason,
                 confidence=result.confidence,
+                variant_id=variant_id,
             )
             if result.reached:
                 goal_reached = True

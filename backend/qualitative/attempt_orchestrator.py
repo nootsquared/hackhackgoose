@@ -1,22 +1,15 @@
 """
-Outer attempt loop — runs dialogue attempts until the rubric is reached
-or max_attempts is exhausted.
+Outer orchestration loop.
 
-Key changes from the original linear retry:
+One call to `run()` compiles the scenario (actors + personalities + strategy
+variants), then runs each variant as a fully isolated simulation with its own:
+  - carry-forward lessons
+  - beam-search restarts on failure
+  - working-memory digest (reset per variant)
+  - early-pruning on negative confidence momentum
 
-1. EARLY PRUNING: After each monitor check, a momentum_score (slope of
-   confidence over the last 3 checks) is computed. If momentum is negative
-   for 2 consecutive checks, the dialogue is hard-stopped immediately rather
-   than running to max_turns. This prevents wasted compute on conversations
-   that are clearly going nowhere.
-
-2. BEAM RESTART: On failure, instead of carrying a single lesson forward,
-   M=3 independent scenario recompiles are generated with diverse actor
-   stances and rubric framings. Each is seeded with a fraction of the
-   max_turns budget to measure initial momentum. The variant with the
-   strongest early momentum is selected and allowed to run to completion.
-   This trades depth for breadth — restarting with a genuinely different
-   approach rather than tweaking the failed one.
+After all variants complete, a comparative synthesis is produced so the user
+gets a ranked "which approach wins and why" output rather than just raw transcripts.
 """
 
 from __future__ import annotations
@@ -24,7 +17,6 @@ from __future__ import annotations
 import json
 import os
 import uuid
-from collections.abc import Generator
 
 from llm_config import get_anthropic_client, get_anthropic_model
 from qualitative.compiler import compile_scenario
@@ -35,18 +27,20 @@ from qualitative.schemas import (
     CarryForward,
     CompleteEvent,
     FinalPlanOutput,
-    GoalCheckResult,
     MonitorEvent,
     QualitativeRunResult,
     ScenarioInput,
     ScenarioSpec,
     SimAttemptTrace,
+    SimulationVariant,
     StageEvent,
     SynthesisEvent,
     TurnEvent,
+    VariantRunResult,
 )
 from qualitative.monitor import check_goal
 from qualitative.synthesis import synthesize
+from qualitative.working_memory import make_memory_callback
 
 _CARRY_PROMPT_PATH = os.path.join(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
@@ -54,38 +48,22 @@ _CARRY_PROMPT_PATH = os.path.join(
     "carry_forward.txt",
 )
 
-# Number of parallel beam candidates to generate on failure
 _BEAM_WIDTH = 3
-
-# How many turns to run per candidate to measure initial momentum
-_BEAM_PROBE_TURNS = 5
-
-# Negative momentum for this many consecutive checks → prune early
+_BEAM_PROBE_TURNS = 4
 _PRUNE_AFTER_NEGATIVE_CHECKS = 2
 
 
 # ---------------------------------------------------------------------------
-# Momentum scoring
+# Helpers
 # ---------------------------------------------------------------------------
 
 def _momentum_score(confidence_history: list[float]) -> float:
-    """
-    Compute the linear slope of confidence values over the last N readings.
-
-    Returns a positive value if confidence is trending up, negative if down.
-    Zero if fewer than 2 readings are available.
-    """
     if len(confidence_history) < 2:
         return 0.0
     n = min(len(confidence_history), 4)
     recent = confidence_history[-n:]
-    # Simple finite-difference slope: (last - first) / steps
     return (recent[-1] - recent[0]) / max(len(recent) - 1, 1)
 
-
-# ---------------------------------------------------------------------------
-# Carry-forward extraction
-# ---------------------------------------------------------------------------
 
 def _strip_fences(text: str) -> str:
     if text.startswith("```"):
@@ -98,7 +76,6 @@ def _strip_fences(text: str) -> str:
 
 
 def _extract_carry_forward(turns, success_rubric: str) -> CarryForward:
-    """Call LLM to analyse the failed attempt and produce structured lessons."""
     with open(_CARRY_PROMPT_PATH) as fh:
         system_prompt = fh.read()
 
@@ -123,51 +100,50 @@ def _extract_carry_forward(turns, success_rubric: str) -> CarryForward:
 
 
 # ---------------------------------------------------------------------------
-# Dialogue runner with early pruning
+# Dialogue with early pruning
 # ---------------------------------------------------------------------------
 
 def _run_dialogue_with_pruning(
     spec: ScenarioSpec,
     attempt_id: int,
     emit,
+    variant: SimulationVariant | None = None,
     max_probe_turns: int | None = None,
 ) -> tuple[list, bool, float]:
     """
-    Wraps run_dialogue with early-pruning logic.
-
-    Tracks confidence history from MonitorEvents. If momentum is negative for
-    _PRUNE_AFTER_NEGATIVE_CHECKS consecutive checks, stops the generator early.
+    Wraps run_dialogue with early-pruning logic and working-memory callbacks.
 
     Returns (turns, goal_reached, final_momentum).
     """
-    gen = run_dialogue(spec, attempt_id=attempt_id)
+    memory_cb = make_memory_callback(update_every_n=4)
+    gen = run_dialogue(
+        spec,
+        attempt_id=attempt_id,
+        variant=variant,
+        working_memory_callback=memory_cb,
+    )
     turns = []
     goal_reached = False
     confidence_history: list[float] = []
     negative_streak = 0
-    effective_max_turns = max_probe_turns or spec.max_turns
+    effective_max = max_probe_turns or spec.max_turns
 
     try:
         while True:
             event = next(gen)
 
-            # Respect probe turn limit (used in beam search)
-            if isinstance(event, TurnEvent):
-                if event.turn_id > effective_max_turns:
-                    # Hard stop — close the generator
-                    gen.close()
-                    break
+            if isinstance(event, TurnEvent) and event.turn_id > effective_max:
+                gen.close()
+                break
 
             emit(event)
 
-            # Track confidence history from monitor events
             if isinstance(event, MonitorEvent):
                 confidence_history.append(event.confidence)
                 momentum = _momentum_score(confidence_history)
 
                 if event.reached:
                     goal_reached = True
-                    # Drain remaining events
                     try:
                         while True:
                             emit(next(gen))
@@ -175,7 +151,6 @@ def _run_dialogue_with_pruning(
                         turns, _ = exc.value
                     break
 
-                # Early pruning: negative momentum for N consecutive checks
                 if len(confidence_history) >= 2 and momentum < 0:
                     negative_streak += 1
                 else:
@@ -185,11 +160,11 @@ def _run_dialogue_with_pruning(
                     emit(StageEvent(
                         stage="early_prune",
                         message=(
-                            f"Attempt {attempt_id}: confidence declining for "
-                            f"{negative_streak} consecutive checks (momentum={momentum:.3f}) "
-                            f"— pruning early."
+                            f"Confidence declining for {negative_streak} consecutive checks "
+                            f"(momentum={momentum:.3f}) — pruning early."
                         ),
                         attempt_id=attempt_id,
+                        variant_id=variant.variant_id if variant else None,
                     ))
                     gen.close()
                     break
@@ -202,35 +177,33 @@ def _run_dialogue_with_pruning(
 
 
 # ---------------------------------------------------------------------------
-# Beam search restart
+# Beam search restart (scoped per variant)
 # ---------------------------------------------------------------------------
 
 def _beam_select_spec(
     scenario_input: ScenarioInput,
     carry_forward_context: str,
+    variant: SimulationVariant | None,
     emit,
     attempt_base_id: int,
 ) -> tuple[ScenarioSpec, list, float]:
     """
     Generate BEAM_WIDTH recompiles with diverse carry-forward framings,
-    probe each for BEAM_PROBE_TURNS, and return the one with the best
+    probe each for BEAM_PROBE_TURNS, and return the variant with the best
     initial momentum score.
-
-    Returns (best_spec, probe_turns, best_momentum).
     """
+    variant_id = variant.variant_id if variant else "single"
+
     emit(StageEvent(
         stage="beam_search",
-        message=(
-            f"Generating {_BEAM_WIDTH} diverse scenario variants to find "
-            f"the best restart approach…"
-        ),
+        message=f"Generating {_BEAM_WIDTH} diverse restart candidates…",
+        variant_id=variant_id,
     ))
 
-    # Generate diversity hints to give the compiler different angles
     diversity_hints = [
         carry_forward_context + "\n\nAPPROACH VARIANT: Try a more collaborative framing with aligned actor goals.",
         carry_forward_context + "\n\nAPPROACH VARIANT: Try a more adversarial setup where actors must be persuaded through evidence.",
-        carry_forward_context + "\n\nAPPROACH VARIANT: Reframe the scenario from a completely different strategic angle, ignoring prior assumptions.",
+        carry_forward_context + "\n\nAPPROACH VARIANT: Reframe the scenario from a completely different strategic angle.",
     ]
 
     best_spec: ScenarioSpec | None = None
@@ -238,34 +211,36 @@ def _beam_select_spec(
     best_momentum: float = float("-inf")
 
     for beam_idx, hint in enumerate(diversity_hints[:_BEAM_WIDTH]):
-        probe_attempt_id = attempt_base_id * 100 + beam_idx
+        probe_id = attempt_base_id * 100 + beam_idx
 
         emit(StageEvent(
             stage="beam_probe",
             message=f"Probing beam variant {beam_idx + 1}/{_BEAM_WIDTH}…",
-            attempt_id=probe_attempt_id,
+            attempt_id=probe_id,
+            variant_id=variant_id,
         ))
 
         try:
             candidate_spec = compile_scenario(scenario_input, carry_forward_context=hint)
             probe_turns, goal_reached, momentum = _run_dialogue_with_pruning(
                 spec=candidate_spec,
-                attempt_id=probe_attempt_id,
+                attempt_id=probe_id,
                 emit=emit,
+                variant=variant,
                 max_probe_turns=_BEAM_PROBE_TURNS,
             )
 
             emit(StageEvent(
                 stage="beam_probe_result",
                 message=(
-                    f"Variant {beam_idx + 1}: initial momentum={momentum:.3f}"
+                    f"Variant {beam_idx + 1}: momentum={momentum:.3f}"
                     + (" — GOAL REACHED IN PROBE!" if goal_reached else "")
                 ),
-                attempt_id=probe_attempt_id,
+                attempt_id=probe_id,
+                variant_id=variant_id,
             ))
 
             if goal_reached:
-                # Lucky early win in the probe — use this spec
                 return candidate_spec, probe_turns, momentum
 
             if momentum > best_momentum:
@@ -276,106 +251,102 @@ def _beam_select_spec(
         except Exception as exc:
             emit(StageEvent(
                 stage="beam_probe_error",
-                message=f"Variant {beam_idx + 1} failed: {exc}",
-                attempt_id=probe_attempt_id,
+                message=f"Probe {beam_idx + 1} failed: {exc}",
+                attempt_id=probe_id,
+                variant_id=variant_id,
             ))
 
     if best_spec is None:
-        # Fallback: recompile with plain carry-forward
         best_spec = compile_scenario(scenario_input, carry_forward_context=carry_forward_context)
 
     return best_spec, best_turns, best_momentum
 
 
 # ---------------------------------------------------------------------------
-# Main orchestrator entry point
+# Single-variant simulation
 # ---------------------------------------------------------------------------
 
-def run(
+def _run_variant(
     scenario_input: ScenarioInput,
-    run_id: str | None = None,
-    event_queue: list | None = None,
-) -> QualitativeRunResult:
+    base_spec: ScenarioSpec,
+    variant: SimulationVariant,
+    emit,
+) -> VariantRunResult:
     """
-    Synchronous orchestrator entry point.
+    Run one complete isolated simulation for a single strategy variant.
 
-    Runs up to spec.max_attempts dialogue attempts with early pruning and
-    beam-search restarts. On failure, generates _BEAM_WIDTH diverse recompiles
-    and picks the one with the strongest initial confidence momentum.
-
-    Pushes AnyEvent items to event_queue (if provided) for SSE streaming.
+    Returns a VariantRunResult with attempts and optional final_plan.
     """
-    if run_id is None:
-        run_id = str(uuid.uuid4())[:8]
-    if event_queue is None:
-        event_queue = []
+    vid = variant.variant_id
 
-    def emit(event: AnyEvent) -> None:
-        event_queue.append(event)
+    emit(StageEvent(
+        stage="variant_start",
+        message=f"[{variant.title}] Starting simulation — {variant.description}",
+        variant_id=vid,
+    ))
 
-    emit(StageEvent(stage="compile", message="Compiling scenario from input…"))
-
-    spec = compile_scenario(scenario_input)
-    max_attempts = spec.max_attempts
-
+    spec = base_spec
     all_attempts: list[SimAttemptTrace] = []
     carry_forward_context: str | None = None
     final_plan: FinalPlanOutput | None = None
-    overall_status = "failed"
+    status = "failed"
 
-    for attempt_num in range(1, max_attempts + 1):
+    for attempt_num in range(1, spec.max_attempts + 1):
         emit(StageEvent(
             stage="attempt_start",
-            message=f"Starting attempt {attempt_num} of {max_attempts}…",
+            message=f"Attempt {attempt_num} of {spec.max_attempts}",
             attempt_id=attempt_num,
+            variant_id=vid,
         ))
 
-        # Recompile for retries using beam search instead of plain carry-forward
         if attempt_num > 1 and carry_forward_context:
             emit(StageEvent(
                 stage="beam_restart",
-                message="Running beam search to find best restart approach…",
+                message="Running beam search for best restart…",
                 attempt_id=attempt_num,
+                variant_id=vid,
             ))
             spec, _probe_turns, best_momentum = _beam_select_spec(
                 scenario_input=scenario_input,
                 carry_forward_context=carry_forward_context,
+                variant=variant,
                 emit=emit,
                 attempt_base_id=attempt_num,
             )
             emit(StageEvent(
                 stage="beam_selected",
-                message=f"Selected best variant (momentum={best_momentum:.3f}) — running full dialogue.",
+                message=f"Best restart selected (momentum={best_momentum:.3f}).",
                 attempt_id=attempt_num,
+                variant_id=vid,
             ))
 
-        # Run dialogue with early pruning
         turns, goal_reached, momentum = _run_dialogue_with_pruning(
             spec=spec,
             attempt_id=attempt_num,
             emit=emit,
+            variant=variant,
         )
 
         if goal_reached:
-            overall_status = "completed"
+            status = "completed"
             all_attempts.append(SimAttemptTrace(
                 attempt_id=attempt_num,
                 turns=turns,
                 carry_forward=None,
                 passed=True,
             ))
-
-            emit(SynthesisEvent(message="Goal reached — synthesising final plan…"))
+            emit(SynthesisEvent(
+                message=f"[{variant.title}] Goal reached — synthesising plan…",
+                variant_id=vid,
+            ))
             final_plan = synthesize(turns, spec)
             break
         else:
             emit(StageEvent(
                 stage="carry_forward",
-                message=(
-                    f"Attempt {attempt_num} did not reach goal "
-                    f"(final momentum={momentum:.3f}) — extracting lessons…"
-                ),
+                message=f"Attempt {attempt_num} failed (momentum={momentum:.3f}) — extracting lessons…",
                 attempt_id=attempt_num,
+                variant_id=vid,
             ))
 
             cf = _extract_carry_forward(turns, spec.success_rubric)
@@ -388,6 +359,7 @@ def run(
             emit(AttemptFailedEvent(
                 attempt_id=attempt_num,
                 what_failed=cf.what_failed,
+                variant_id=vid,
             ))
 
             all_attempts.append(SimAttemptTrace(
@@ -397,11 +369,89 @@ def run(
                 passed=False,
             ))
 
+    emit(StageEvent(
+        stage="variant_complete",
+        message=f"[{variant.title}] Simulation complete — status: {status}",
+        variant_id=vid,
+    ))
+
+    return VariantRunResult(
+        variant_id=vid,
+        title=variant.title,
+        status=status,
+        attempts=all_attempts,
+        final_plan=final_plan,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Main entry point
+# ---------------------------------------------------------------------------
+
+def run(
+    scenario_input: ScenarioInput,
+    run_id: str | None = None,
+    event_queue: list | None = None,
+) -> QualitativeRunResult:
+    """
+    Compile the scenario and run all auto-generated strategy variants
+    as independent isolated simulations, then produce a comparative summary.
+    """
+    if run_id is None:
+        run_id = str(uuid.uuid4())[:8]
+    if event_queue is None:
+        event_queue = []
+
+    def emit(event: AnyEvent) -> None:
+        event_queue.append(event)
+
+    emit(StageEvent(stage="compile", message="Compiling scenario and generating strategy variants…"))
+
+    spec = compile_scenario(scenario_input)
+
+    variants = spec.variants or []
+    emit(StageEvent(
+        stage="variants_ready",
+        message=f"Generated {len(variants)} strategy variants: {', '.join(v.title for v in variants)}",
+    ))
+
+    simulation_results: list[VariantRunResult] = []
+
+    for variant in variants:
+        result = _run_variant(
+            scenario_input=scenario_input,
+            base_spec=spec,
+            variant=variant,
+            emit=emit,
+        )
+        simulation_results.append(result)
+
+    # Comparative synthesis across all variants
+    comparative_summary = None
+    if len(simulation_results) > 1:
+        from qualitative.comparative_synthesis import synthesize_comparison
+        emit(StageEvent(
+            stage="comparative_synthesis",
+            message="Comparing variant outcomes to produce ranked recommendations…",
+        ))
+        comparative_summary = synthesize_comparison(simulation_results, spec)
+
     emit(CompleteEvent(run_id=run_id))
+
+    # Determine overall status
+    any_completed = any(r.status == "completed" for r in simulation_results)
+    overall_status = "completed" if any_completed else "failed"
+
+    # Legacy mirrors: best completed variant's data (or first attempt data)
+    best = next((r for r in simulation_results if r.status == "completed"), None)
+    legacy_attempts = best.attempts if best else (simulation_results[0].attempts if simulation_results else [])
+    legacy_plan = best.final_plan if best else None
 
     return QualitativeRunResult(
         run_id=run_id,
         status=overall_status,
-        attempts=all_attempts,
-        final_plan=final_plan,
+        simulations=simulation_results,
+        comparative_summary=comparative_summary,
+        attempts=legacy_attempts,
+        final_plan=legacy_plan,
     )
