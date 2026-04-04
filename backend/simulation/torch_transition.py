@@ -148,7 +148,7 @@ def encode_state(state: dict, config: dict) -> torch.Tensor:
     """
     scales = _normalization_scales(config)
     vec = [
-        float(state.get(field, 0.0)) / scales[i]
+        float(state.get(field, 0.0)) / max(scales[i], 1e-6)
         for i, field in enumerate(STATE_FIELDS)
     ]
     return torch.tensor(vec, dtype=torch.float32)

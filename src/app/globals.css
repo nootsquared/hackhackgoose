@@ -1,15 +1,51 @@
 @import "tailwindcss";
 
-:root {
-  --background: #060a12;
-  --foreground: #eef2f7;
-}
-
 @theme inline {
-  --color-background: var(--background);
-  --color-foreground: var(--foreground);
-  --font-sans: var(--font-geist-sans);
-  --font-mono: var(--font-geist-mono);
+  --color-primary: #476500;
+  --color-primary-container: #cafc6c;
+  --color-primary-dim: #3d5800;
+  --color-on-primary: #ddff9b;
+  --color-on-primary-container: #435f00;
+
+  --color-secondary: #964042;
+  --color-secondary-container: #ffc3c1;
+  --color-secondary-dim: #863537;
+  --color-on-secondary: #ffefee;
+  --color-on-secondary-container: #7c2d30;
+
+  --color-tertiary: #00618e;
+  --color-tertiary-container: #68c1fe;
+  --color-tertiary-dim: #00557c;
+  --color-on-tertiary: #eaf4ff;
+  --color-on-tertiary-container: #003a58;
+
+  --color-surface: #fcf6ed;
+  --color-surface-dim: #dad4c8;
+  --color-surface-bright: #fcf6ed;
+  --color-surface-container: #ede7dd;
+  --color-surface-container-low: #f6f0e6;
+  --color-surface-container-high: #e8e2d7;
+  --color-surface-container-highest: #e2dcd1;
+  --color-surface-container-lowest: #ffffff;
+
+  --color-on-surface: #312e29;
+  --color-on-surface-variant: #5e5b54;
+  --color-on-background: #312e29;
+  --color-background: #fcf6ed;
+
+  --color-outline: #7a766f;
+  --color-outline-variant: #b1ada5;
+
+  --color-error: #b02500;
+  --color-error-container: #f95630;
+  --color-on-error: #ffefec;
+
+  --color-inverse-surface: #100e09;
+  --color-inverse-on-surface: #a19c95;
+
+  --font-headline: "Plus Jakarta Sans", system-ui, sans-serif;
+  --font-body: "Be Vietnam Pro", system-ui, sans-serif;
+  --font-label: "Lexend", system-ui, sans-serif;
 }
 
 *,
@@ -19,9 +55,92 @@
 }
 
 body {
-  background: var(--background);
-  color: var(--foreground);
-  font-family: var(--font-geist-sans, system-ui, sans-serif);
+  background: var(--color-surface);
+  color: var(--color-on-surface);
+  font-family: var(--font-body);
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
+}
+
+/* ── Design System Utilities ─────────────────────────────────────────── */
+
+.picnic-pattern {
+  background-image: repeating-linear-gradient(
+    45deg,
+    #ffc3c1 0,
+    #ffc3c1 1px,
+    transparent 0,
+    transparent 50%
+  );
+  background-size: 10px 10px;
+  opacity: 0.1;
+}
+
+.hand-drawn-border {
+  border-radius: 1.5rem 1.2rem 1.8rem 1.4rem;
+}
+
+.glass-meadow {
+  background: rgba(252, 246, 237, 0.7);
+  backdrop-filter: blur(12px);
+}
+
+.checkered-pattern {
+  background-color: #ffc3c1;
+  background-image: linear-gradient(45deg, #ffafae 25%, transparent 25%),
+    linear-gradient(-45deg, #ffafae 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, #ffafae 75%),
+    linear-gradient(-45deg, transparent 75%, #ffafae 75%);
+  background-size: 20px 20px;
+  background-position: 0 0, 0 10px, 10px -10px, -10px 0px;
+}
+
+.wobbly-1 {
+  border-radius: 1.5rem 1.2rem 1.7rem 1.3rem;
+  transform: rotate(-1deg);
+}
+
+.wobbly-2 {
+  border-radius: 1.3rem 1.6rem 1.2rem 1.8rem;
+  transform: rotate(1deg);
+}
+
+.polaroid-shadow {
+  box-shadow: 0 10px 30px -5px rgba(49, 46, 41, 0.08);
+}
+
+/* ── Path Animations ─────────────────────────────────────────────────── */
+
+.path-active {
+  stroke-dasharray: 4;
+  animation: dash 20s linear infinite;
+}
+
+@keyframes dash {
+  to {
+    stroke-dashoffset: -100;
+  }
+}
+
+@keyframes pulse-fast {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.5;
+  }
+}
+
+/* ── Scrollbar ───────────────────────────────────────────────────────── */
+
+.custom-scrollbar::-webkit-scrollbar {
+  width: 4px;
+}
+.custom-scrollbar::-webkit-scrollbar-track {
+  background: transparent;
+}
+.custom-scrollbar::-webkit-scrollbar-thumb {
+  background: var(--color-outline-variant);
+  border-radius: 4px;
 }
