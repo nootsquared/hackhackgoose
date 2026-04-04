@@ -4,6 +4,8 @@ import {
   Be_Vietnam_Pro,
   Lexend,
 } from "next/font/google";
+import { Geist, Geist_Mono } from "next/font/google";
+import { AuthButton } from "@/components/AuthButton";
 import "./globals.css";
 import { Providers } from "@/components/Providers";
 
