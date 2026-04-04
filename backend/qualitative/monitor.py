@@ -65,5 +65,14 @@ def check_goal(
     )
 
     raw = _strip_fences(message.content[0].text.strip())
-    data = json.loads(raw)
-    return GoalCheckResult.model_validate(data)
+    try:
+        data = json.loads(raw)
+        return GoalCheckResult.model_validate(data)
+    except (json.JSONDecodeError, Exception):
+        # Degrade gracefully: treat a broken monitor response as "not yet reached"
+        # so the dialogue continues rather than crashing mid-run.
+        return GoalCheckResult(
+            reached=False,
+            reason="Goal monitor returned an unparseable response — treating as not yet reached.",
+            confidence=0.0,
+        )

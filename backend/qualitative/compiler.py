@@ -127,7 +127,14 @@ def compile_scenario(
     )
 
     raw = _strip_fences(message.content[0].text.strip())
-    data = json.loads(raw)
+
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise RuntimeError(
+            f"Scenario compiler returned malformed JSON: {exc}\n"
+            f"Raw response (first 500 chars): {raw[:500]}"
+        ) from exc
 
     # Guarantee required fields regardless of model version
     data = _ensure_variants(data)

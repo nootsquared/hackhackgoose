@@ -95,8 +95,16 @@ def _extract_carry_forward(turns, success_rubric: str) -> CarryForward:
     )
 
     raw = _strip_fences(message.content[0].text.strip())
-    data = json.loads(raw)
-    return CarryForward.model_validate(data)
+    try:
+        data = json.loads(raw)
+        return CarryForward.model_validate(data)
+    except (json.JSONDecodeError, Exception):
+        # Degrade gracefully so attempt 2 can still run with a generic pivot hint.
+        return CarryForward(
+            what_failed="Carry-forward analysis failed to parse — the prior attempt did not reach the goal.",
+            constraints_violated=[],
+            suggested_pivots=["Try a more direct approach with clearer success criteria up front."],
+        )
 
 
 # ---------------------------------------------------------------------------
