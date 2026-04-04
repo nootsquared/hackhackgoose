@@ -1,9 +1,7 @@
 import json
 import os
-
 import anthropic
 from dotenv import load_dotenv
-
 from schemas import InitialConditions
 
 load_dotenv()
@@ -40,7 +38,6 @@ Infer reasonable values for anything not explicitly stated. Return ONLY the JSON
 
 def parse_seed(seed: str) -> InitialConditions:
     client = anthropic.Anthropic(api_key=os.environ["ANTHROPIC_API_KEY"])
-
     message = client.messages.create(
         model="claude-sonnet-4-5",
         max_tokens=1024,
@@ -49,6 +46,23 @@ def parse_seed(seed: str) -> InitialConditions:
     )
 
     raw = message.content[0].text.strip()
+
+    # Strip markdown fences if present
+    if raw.startswith("```"):
+        lines = raw.split("\n")
+        if lines[0].startswith("```"):
+            lines = lines[1:]
+        if lines and lines[-1].strip() == "```":
+            lines = lines[:-1]
+        raw = "\n".join(lines).strip()
+
+    # Find JSON object boundaries
+    start = raw.find("{")
+    end = raw.rfind("}") + 1
+    if start == -1 or end == 0:
+        raise ValueError(f"No JSON object found in response: {raw[:200]}")
+    raw = raw[start:end]
+
     data = json.loads(raw)
     conditions = InitialConditions(**data)
 
