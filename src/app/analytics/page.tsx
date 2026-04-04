@@ -9,10 +9,12 @@ import {
   getAllRuns,
   deleteRun,
   clearRuns,
+  saveRun,
   type StoredRun,
   type VariantRunResult,
   type ComparativeSummary,
 } from "@/lib/runStore";
+import { SEED_RUNS } from "@/lib/seedData";
 
 // ── Design tokens ──────────────────────────────────────────────────────────
 const T = {
@@ -789,6 +791,7 @@ function AnalyticsContent() {
   const [allRuns, setAllRuns] = useState<StoredRun[]>([]);
   const [selectedRun, setSelectedRun] = useState<StoredRun | null>(null);
   const [confirmClear, setConfirmClear] = useState(false);
+  const [seedingDemo, setSeedingDemo] = useState(false);
   const detailRef = useRef<HTMLDivElement>(null);
 
   const loadRuns = useCallback(async () => {
@@ -825,6 +828,15 @@ function AnalyticsContent() {
     setSelectedRun(null);
     setConfirmClear(false);
     router.replace("/analytics", { scroll: false });
+  }
+
+  async function handleLoadDemo() {
+    setSeedingDemo(true);
+    for (const run of SEED_RUNS) {
+      await saveRun(run);
+    }
+    await loadRuns();
+    setSeedingDemo(false);
   }
 
   // Aggregate sidebar stats
@@ -906,7 +918,7 @@ function AnalyticsContent() {
           {/* Run list */}
           <div style={{ flex: 1, overflowY: "auto", padding: "0.75rem 0.875rem" }}>
             {allRuns.length === 0 ? (
-              <div style={{ display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", height: "100%", gap: "0.75rem", textAlign: "center", padding: "2rem 0" }}>
+              <div style={{ display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", height: "100%", gap: "1rem", textAlign: "center", padding: "2rem 0" }}>
                 <div style={{ width: 40, height: 40, borderRadius: "50%", border: `1px solid ${T.border}`, display: "flex", alignItems: "center", justifyContent: "center" }}>
                   <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke={T.inkFaint} strokeWidth="1.5" strokeLinecap="round">
                     <circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="16"/><line x1="8" y1="12" x2="16" y2="12"/>
@@ -915,6 +927,42 @@ function AnalyticsContent() {
                 <p style={{ fontFamily: T.body, fontSize: "0.76rem", color: T.inkFaint, lineHeight: 1.6 }}>
                   No simulations yet.<br />Run one to start.
                 </p>
+                <button
+                  onClick={handleLoadDemo}
+                  disabled={seedingDemo}
+                  style={{
+                    background: "transparent",
+                    border: `1px solid ${T.borderMid}`,
+                    borderRadius: "0.55rem",
+                    color: seedingDemo ? T.inkFaint : T.inkSoft,
+                    fontFamily: T.label,
+                    fontSize: "0.5rem",
+                    letterSpacing: "0.2em",
+                    padding: "0.5rem 0.9rem",
+                    cursor: seedingDemo ? "default" : "pointer",
+                    textTransform: "uppercase",
+                    transition: "color 0.15s, border-color 0.15s",
+                    display: "flex",
+                    alignItems: "center",
+                    gap: "0.4rem",
+                  }}
+                  onMouseEnter={e => { if (!seedingDemo) { e.currentTarget.style.color = T.gold; e.currentTarget.style.borderColor = T.gold + "66"; } }}
+                  onMouseLeave={e => { e.currentTarget.style.color = T.inkSoft; e.currentTarget.style.borderColor = T.borderMid; }}
+                >
+                  {seedingDemo ? (
+                    <>
+                      <div style={{ width: 8, height: 8, borderRadius: "50%", border: `1.5px solid ${T.inkFaint}`, borderTopColor: T.gold, animation: "spin 0.7s linear infinite" }} />
+                      Loading runs…
+                    </>
+                  ) : (
+                    <>
+                      <svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
+                        <path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/>
+                      </svg>
+                      Load recent runs
+                    </>
+                  )}
+                </button>
               </div>
             ) : (
               <AnimatePresence>

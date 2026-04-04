@@ -23,10 +23,10 @@ Return ONLY valid JSON with this exact structure — no prose, no markdown fence
   "grounding_facts": [
     "<fact about the company/product drawn directly from the input>"
   ],
-  "success_rubric": "Both simulated personas show clearly positive sentiment toward the brand or product — interest, endorsement, or willingness to engage, share, or purchase.",
-  "max_turns": <integer between 8 and 16 — short runs with only two speakers>,
-  "monitor_every_n": 1,
-  "max_attempts": 1,
+  "success_rubric": "The simulated public reaches an overall positive sentiment toward the brand or product, with a majority of personas expressing interest, endorsement, or willingness to engage, share, or purchase.",
+  "max_turns": <integer between 28 and 48, scaled to number of actors>,
+  "monitor_every_n": <integer between 4 and 6>,
+  "max_attempts": <integer between 2 and 3>,
   "variants": [
     {
       "variant_id": "v1",
@@ -38,8 +38,11 @@ Return ONLY valid JSON with this exact structure — no prose, no markdown fence
 }
 
 Rules for actors:
-- Create exactly 2 actors total — two contrasting public perspectives relevant to this brand (e.g. skeptic vs enthusiast, price-focused vs trend-focused).
-- Give each a distinct name, role, goal, default_stance, and personality_profile.
+- Create between 10 and 14 actors total, organized across 3 to 4 demographic clusters.
+- Each cluster should contribute 3 to 4 individual personas with meaningfully different micro-personalities within that segment.
+- Example clusters (derive the actual clusters from the brand context): "Price-Sensitive Skeptics", "Social-Media-Native Early Adopters", "Mainstream Practical Buyers", "Brand-Loyal Enthusiasts", "Vocal Online Critics".
+- Actors should represent diverse age ranges, values, and media habits implied by the brand's market.
+- Every actor must have a distinct name and a distinct default_stance — do not duplicate stances within a cluster.
 - voice_rules must enforce brevity: tweet-length reactions only, no summaries, no reasoning explanations.
 
 Rules for grounding_facts:
