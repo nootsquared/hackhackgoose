@@ -21,6 +21,7 @@ import React, {
 } from "react";
 import type { GraphEdge } from "@/components/SimulateGraph3D";
 import type { ChatMessage } from "@/components/SimulateGraph2D";
+import { getQualApiBase } from "@/lib/qualApiBase";
 
 // ── Types ──────────────────────────────────────────────────────────────────
 
@@ -79,10 +80,7 @@ interface SimCtxValue {
 
 const SimulationContext = createContext<SimCtxValue | null>(null);
 
-const API_BASE =
-  typeof process !== "undefined"
-    ? process.env.NEXT_PUBLIC_QUAL_API_BASE ?? "http://127.0.0.1:8000"
-    : "http://127.0.0.1:8000";
+const API_BASE = getQualApiBase();
 
 let _termId = 0;
 function nid() { return ++_termId; }

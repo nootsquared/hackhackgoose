@@ -1,6 +1,9 @@
 import Link from "next/link";
 import { redirect } from "next/navigation";
-import { createServerClient } from "@/lib/supabase/server";
+import {
+  createServerClient,
+  isSupabaseConfigured,
+} from "@/lib/supabase/server";
 
 function passedFromResult(resultJson: unknown): boolean | null {
   if (typeof resultJson !== "object" || resultJson === null) return null;
@@ -11,6 +14,40 @@ function passedFromResult(resultJson: unknown): boolean | null {
 }
 
 export default async function RunsPage() {
+  if (!isSupabaseConfigured()) {
+    return (
+      <div
+        className="min-h-screen px-6 py-10"
+        style={{ background: "#042C53", color: "#E6F1FB" }}
+      >
+        <div className="mx-auto max-w-xl">
+          <h1 className="text-xl font-semibold">Supabase not configured</h1>
+          <p className="mt-3 text-[#B5D4F4]/80">
+            Add{" "}
+            <code className="rounded bg-white/10 px-1.5 py-0.5 text-sm">
+              NEXT_PUBLIC_SUPABASE_URL
+            </code>{" "}
+            and{" "}
+            <code className="rounded bg-white/10 px-1.5 py-0.5 text-sm">
+              NEXT_PUBLIC_SUPABASE_ANON_KEY
+            </code>{" "}
+            to your environment (e.g. Vercel project settings or{" "}
+            <code className="rounded bg-white/10 px-1.5 py-0.5 text-sm">
+              .env.local
+            </code>
+            ).
+          </p>
+          <Link
+            href="/"
+            className="mt-6 inline-block text-sm text-[#B5D4F4] underline-offset-4 hover:text-[#E6F1FB] hover:underline"
+          >
+            ← Home
+          </Link>
+        </div>
+      </div>
+    );
+  }
+
   const supabase = await createServerClient();
   const {
     data: { user },

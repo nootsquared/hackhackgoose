@@ -4,10 +4,10 @@ import { useRef, useState } from "react";
 import Sidebar from "@/components/Sidebar";
 import TopNav from "@/components/TopNav";
 import GooseCallout from "@/components/GooseCallout";
+import { getQualApiBase } from "@/lib/qualApiBase";
 import { saveRun, type QualitativeRunResult } from "@/lib/runStore";
 
-const API_BASE =
-  process.env.NEXT_PUBLIC_QUAL_API_BASE ?? "http://127.0.0.1:8000";
+const API_BASE = getQualApiBase();
 
 // ── Types ──────────────────────────────────────────────────────────────
 

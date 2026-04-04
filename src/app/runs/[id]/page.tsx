@@ -1,6 +1,9 @@
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
-import { createServerClient } from "@/lib/supabase/server";
+import {
+  createServerClient,
+  isSupabaseConfigured,
+} from "@/lib/supabase/server";
 
 export default async function RunDetailPage({
   params,
@@ -8,6 +11,11 @@ export default async function RunDetailPage({
   params: Promise<{ id: string }>;
 }) {
   const { id } = await params;
+
+  if (!isSupabaseConfigured()) {
+    redirect("/");
+  }
+
   const supabase = await createServerClient();
   const {
     data: { user },
