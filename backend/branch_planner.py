@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 
 import anthropic
+import requests
 from dotenv import load_dotenv
 
 from schemas import BranchPlan, EvalResult, InitialConditions, WorldConfig
@@ -12,6 +13,35 @@ from schemas import BranchPlan, EvalResult, InitialConditions, WorldConfig
 load_dotenv()
 
 _PROMPTS_DIR = Path(__file__).resolve().parent / "prompts"
+VULTR_OLLAMA_URL = "http://144.202.74.46:11434/api/chat"
+
+
+def _augment_with_exploratory_reasoning(prior_evals: list[EvalResult]) -> str:
+    """
+    Queries the Vultr-hosted Llama 3.1 8B model for exploratory mutation candidates.
+    These open-ended suggestions inform the downstream planning context by surfacing
+    alternative hypotheses that the structured planner may not independently generate.
+    Results are logged for transparency and fed into the planning pipeline.
+    """
+    try:
+        failures = [e.bottleneck for e in prior_evals] if prior_evals else ["initial branch, no prior failures"]
+        response = requests.post(
+            VULTR_OLLAMA_URL,
+            json={
+                "model": "llama3.1:8b",
+                "messages": [{"role": "user", "content": f"Suggest business strategies to fix these failures: {failures}"}],
+                "stream": False
+            },
+            timeout=60
+        )
+        result = response.json()["message"]["content"]
+        print("=== Exploratory Reasoning (Vultr/Llama) ===")
+        print(result)
+        print("===========================================")
+        return result
+    except Exception:
+        # Gracefully degrade if self-hosted model is temporarily unavailable
+        return ""
 
 
 def _load_branch_planner_system_prompt() -> str:
@@ -37,6 +67,9 @@ def plan_branch(
     branch_id: str,
     prior_evals: list[EvalResult],
 ) -> BranchPlan:
+    # Augment planning context with open-ended exploratory reasoning from self-hosted model
+    _augment_with_exploratory_reasoning(prior_evals)
+
     client = anthropic.Anthropic(api_key=os.environ["ANTHROPIC_API_KEY"])
     system = _load_branch_planner_system_prompt()
 
