@@ -32,6 +32,14 @@ interface SysItem {
 
 type FeedItem = ChatMsg | SysItem;
 
+interface ChatSessionRow {
+  id: string;
+  scenario: string;
+  goal: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
 interface MCTSNodeData {
   id: string;
   depth: number;
@@ -259,6 +267,11 @@ export default function SimulatePage() {
   const [nodes, setNodes] = useState<MCTSNodeData[]>([]);
   const [recommendation, setRecommendation] = useState("");
   const nodesRef = useRef<HTMLDivElement>(null);
+  const mctsNodesSnapshotRef = useRef<MCTSNodeData[]>([]);
+
+  const [historySessions, setHistorySessions] = useState<ChatSessionRow[]>([]);
+  const [historyLoading, setHistoryLoading] = useState(false);
+  const [historyErr, setHistoryErr] = useState<string | null>(null);
 
   // Refs for closure-safe done-checks
   const qualDoneRef = useRef(false);
@@ -274,6 +287,54 @@ export default function SimulatePage() {
     setTimeout(() => {
       if (ref.current) ref.current.scrollTop = ref.current.scrollHeight;
     }, 40);
+  }
+
+  function setMctsNodes(updater: (prev: MCTSNodeData[]) => MCTSNodeData[]) {
+    setNodes((prev) => {
+      const next = updater(prev);
+      mctsNodesSnapshotRef.current = next;
+      return next;
+    });
+  }
+
+  async function loadHistorySessions() {
+    if (!supabase || !authUser) return;
+    setHistoryLoading(true);
+    setHistoryErr(null);
+    const { data, error } = await supabase
+      .from("chat_sessions")
+      .select("id, scenario, goal, created_at, updated_at")
+      .order("updated_at", { ascending: false })
+      .limit(25);
+    setHistoryLoading(false);
+    if (error) {
+      setHistoryErr(error.message);
+      setHistorySessions([]);
+      return;
+    }
+    setHistorySessions((data as ChatSessionRow[]) ?? []);
+  }
+
+  async function exportChatSessionJson(sessionId: string) {
+    if (!supabase) return;
+    const { data, error } = await supabase
+      .from("chat_messages")
+      .select("seq, payload")
+      .eq("session_id", sessionId)
+      .order("seq", { ascending: true });
+    if (error) {
+      console.error("chat_messages export:", error.message);
+      return;
+    }
+    const blob = new Blob([JSON.stringify(data ?? [], null, 2)], {
+      type: "application/json",
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `chat-session-${sessionId.slice(0, 8)}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
   }
 
   function pushFeed(item: FeedItem) {
@@ -329,6 +390,7 @@ export default function SimulatePage() {
     feedSnapshotRef.current = [];
     setAgentRoster([]);
     setNodes([]);
+    mctsNodesSnapshotRef.current = [];
     setRecommendation("");
 
     launchDialogue();
@@ -451,17 +513,17 @@ export default function SimulatePage() {
 
       const es = new EventSource(`${API_BASE}/runs/${run_id}/stream`);
 
-      es.onmessage = (e) => {
+      es.onmessage = async (e) => {
         const ev = JSON.parse(e.data);
 
         if (ev.event === "node_explored") {
-          setNodes((prev) => [
+          setMctsNodes((prev) => [
             ...prev,
             { id: ev.node_id, depth: ev.depth, summary: ev.strategy_summary },
           ]);
           scrollToBottom(nodesRef);
         } else if (ev.event === "ensemble_complete") {
-          setNodes((prev) =>
+          setMctsNodes((prev) =>
             prev.map((n) =>
               n.id === ev.node_id
                 ? {
@@ -474,13 +536,13 @@ export default function SimulatePage() {
             )
           );
         } else if (ev.event === "node_pruned") {
-          setNodes((prev) =>
+          setMctsNodes((prev) =>
             prev.map((n) =>
               n.id === ev.node_id ? { ...n, pruned: true } : n
             )
           );
         } else if (ev.event === "mcts_expand") {
-          setNodes((prev) =>
+          setMctsNodes((prev) =>
             prev.map((n) =>
               n.id === ev.parent_node_id ? { ...n, hasChildren: true } : n
             )
@@ -490,6 +552,26 @@ export default function SimulatePage() {
           if (ev.recommendation) setRecommendation(ev.recommendation);
           setMctsStatus("done");
           markDone("mcts");
+          const sb = supabase;
+          if (sb && goalRef.current.trim()) {
+            const {
+              data: { user },
+            } = await sb.auth.getUser();
+            if (user) {
+              const { error: saveErr } = await sb.from("saved_runs").insert({
+                user_id: user.id,
+                goal: goalRef.current.trim(),
+                seed: scenario.trim(),
+                result_json: {
+                  mcts_run_id: run_id,
+                  budget,
+                  recommendation: ev.recommendation ?? null,
+                  nodes: mctsNodesSnapshotRef.current,
+                },
+              });
+              if (saveErr) console.error("saved_runs insert:", saveErr.message);
+            }
+          }
         }
       };
 
@@ -512,6 +594,7 @@ export default function SimulatePage() {
     feedSnapshotRef.current = [];
     setAgentRoster([]);
     setNodes([]);
+    mctsNodesSnapshotRef.current = [];
     setRecommendation("");
   }
 
@@ -638,6 +721,57 @@ export default function SimulatePage() {
               <span className={styles.authOk}>{authBanner}</span>
             ) : null}
           </div>
+
+          {authUser && supabase ? (
+            <details
+              className={styles.historyDetails}
+              onToggle={(e) => {
+                if (e.currentTarget.open) void loadHistorySessions();
+              }}
+            >
+              <summary className={styles.historySummary}>Dialogues</summary>
+              <div
+                className={styles.historyPopover}
+                role="region"
+                aria-label="Saved dialogue sessions"
+              >
+                {historyLoading ? (
+                  <p className={styles.historyMuted}>Loading…</p>
+                ) : historyErr ? (
+                  <p className={styles.historyErrText}>{historyErr}</p>
+                ) : historySessions.length === 0 ? (
+                  <p className={styles.historyMuted}>No saved sessions yet.</p>
+                ) : (
+                  <ul className={styles.historyList}>
+                    {historySessions.map((row) => (
+                      <li key={row.id} className={styles.historyRow}>
+                        <div className={styles.historyRowMain}>
+                          <span
+                            className={styles.historyPreview}
+                            title={row.scenario}
+                          >
+                            {row.scenario.length > 48
+                              ? `${row.scenario.slice(0, 48)}…`
+                              : row.scenario}
+                          </span>
+                          <span className={styles.historyMeta}>
+                            {new Date(row.updated_at).toLocaleString()}
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          className={styles.historyExportBtn}
+                          onClick={() => void exportChatSessionJson(row.id)}
+                        >
+                          Export
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            </details>
+          ) : null}
 
           {!isIdle && (
             <>
