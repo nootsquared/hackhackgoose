@@ -1,6 +1,8 @@
 "use client";
 
-import { useRef, useState } from "react";
+import type { User } from "@supabase/supabase-js";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { createBrowserSupabaseClient } from "@/lib/supabase/client";
 import styles from "./styles.module.css";
 
 const API_BASE =
@@ -214,6 +216,44 @@ export default function SimulatePage() {
   const [feed, setFeed] = useState<FeedItem[]>([]);
   const [agentRoster, setAgentRoster] = useState<string[]>([]);
   const feedRef = useRef<HTMLDivElement>(null);
+  /** Snapshot of feed for persisting after qualitative run completes (avoids stale React state in SSE handler). */
+  const feedSnapshotRef = useRef<FeedItem[]>([]);
+
+  const supabase = useMemo(() => {
+    try {
+      return createBrowserSupabaseClient();
+    } catch {
+      return null;
+    }
+  }, []);
+
+  const [authUser, setAuthUser] = useState<User | null>(null);
+  const [authEmail, setAuthEmail] = useState("");
+  const [authBusy, setAuthBusy] = useState(false);
+  const [authBanner, setAuthBanner] = useState<string | null>(null);
+  const [authError, setAuthError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!supabase) return;
+    supabase.auth.getSession().then(({ data: { session } }) => {
+      setAuthUser(session?.user ?? null);
+    });
+    const {
+      data: { subscription },
+    } = supabase.auth.onAuthStateChange((_event, session) => {
+      setAuthUser(session?.user ?? null);
+    });
+    return () => subscription.unsubscribe();
+  }, [supabase]);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const params = new URLSearchParams(window.location.search);
+    if (params.get("error") === "auth") {
+      setAuthError("Could not complete sign-in.");
+      window.history.replaceState({}, "", "/simulate");
+    }
+  }, []);
 
   // MCTS state
   const [nodes, setNodes] = useState<MCTSNodeData[]>([]);
@@ -237,6 +277,7 @@ export default function SimulatePage() {
   }
 
   function pushFeed(item: FeedItem) {
+    feedSnapshotRef.current = [...feedSnapshotRef.current, item];
     setFeed((prev) => [...prev, item]);
     scrollToBottom(feedRef);
   }
@@ -285,6 +326,7 @@ export default function SimulatePage() {
     setQualStatus("running");
     setMctsStatus("idle");
     setFeed([]);
+    feedSnapshotRef.current = [];
     setAgentRoster([]);
     setNodes([]);
     setRecommendation("");
@@ -299,6 +341,15 @@ export default function SimulatePage() {
   // ── Dialogue (qualitative) ────────────────────────────────────────────
 
   async function launchDialogue() {
+    const sb = supabase;
+    let chatSessionId: string | null = null;
+    let userId: string | null = null;
+
+    if (sb) {
+      const { data: { user } } = await sb.auth.getUser();
+      userId = user?.id ?? null;
+    }
+
     try {
       const res = await fetch(`${API_BASE}/qualitative/runs`, {
         method: "POST",
@@ -308,11 +359,29 @@ export default function SimulatePage() {
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const { run_id } = await res.json();
 
+      if (sb && userId) {
+        const { data: sessionRow, error: sessionErr } = await sb
+          .from("chat_sessions")
+          .insert({
+            user_id: userId,
+            scenario: scenario.trim(),
+            goal: goal.trim() || null,
+            qual_run_id: run_id,
+          })
+          .select("id")
+          .single();
+        if (sessionErr) {
+          console.error("chat_sessions insert:", sessionErr.message);
+        } else if (sessionRow) {
+          chatSessionId = sessionRow.id;
+        }
+      }
+
       const es = new EventSource(
         `${API_BASE}/qualitative/runs/${run_id}/stream`
       );
 
-      es.onmessage = (e) => {
+      es.onmessage = async (e) => {
         const ev = JSON.parse(e.data);
 
         if (ev.event === "turn") {
@@ -335,6 +404,20 @@ export default function SimulatePage() {
           es.close();
           setQualStatus("done");
           markDone("qual");
+
+          if (sb && chatSessionId && feedSnapshotRef.current.length > 0) {
+            const rows = feedSnapshotRef.current.map((item, seq) => ({
+              session_id: chatSessionId,
+              seq,
+              payload: item as unknown as Record<string, unknown>,
+            }));
+            const { error: msgErr } = await sb
+              .from("chat_messages")
+              .insert(rows);
+            if (msgErr) {
+              console.error("chat_messages insert:", msgErr.message);
+            }
+          }
         }
       };
 
@@ -426,9 +509,55 @@ export default function SimulatePage() {
     setQualStatus("idle");
     setMctsStatus("idle");
     setFeed([]);
+    feedSnapshotRef.current = [];
     setAgentRoster([]);
     setNodes([]);
     setRecommendation("");
+  }
+
+  async function signInWithGoogle() {
+    if (!supabase) return;
+    setAuthBusy(true);
+    setAuthError(null);
+    setAuthBanner(null);
+    const origin =
+      typeof window !== "undefined" ? window.location.origin : "";
+    const { error } = await supabase.auth.signInWithOAuth({
+      provider: "google",
+      options: {
+        redirectTo: `${origin}/auth/callback?next=/simulate`,
+      },
+    });
+    setAuthBusy(false);
+    if (error) setAuthError(error.message);
+  }
+
+  async function sendMagicLink() {
+    if (!supabase || !authEmail.trim()) return;
+    setAuthBusy(true);
+    setAuthError(null);
+    setAuthBanner(null);
+    const origin =
+      typeof window !== "undefined" ? window.location.origin : "";
+    const { error } = await supabase.auth.signInWithOtp({
+      email: authEmail.trim(),
+      options: {
+        emailRedirectTo: `${origin}/auth/callback?next=/simulate`,
+      },
+    });
+    setAuthBusy(false);
+    if (error) {
+      setAuthError(error.message);
+      return;
+    }
+    setAuthBanner("Check your email for the sign-in link.");
+  }
+
+  async function signOut() {
+    if (!supabase) return;
+    setAuthBanner(null);
+    setAuthError(null);
+    await supabase.auth.signOut();
   }
 
   // ── Derived ───────────────────────────────────────────────────────────
@@ -450,19 +579,80 @@ export default function SimulatePage() {
           <span className={styles.brandSub}>Simulation Engine</span>
         </div>
 
-        {!isIdle && (
-          <div className={styles.headerRight}>
-            <div className={styles.statusChips}>
-              <StatusChip label="Dialogue" status={qualStatus} />
-              {hasGoal && (
-                <StatusChip label="Strategy" status={mctsStatus} />
-              )}
-            </div>
-            <button className={styles.resetBtn} onClick={reset}>
-              ← New
-            </button>
+        <div className={styles.headerRight}>
+          <div className={styles.authBar}>
+            {!supabase ? (
+              <span className={styles.authHint}>Supabase env not configured</span>
+            ) : authUser ? (
+              <>
+                <span
+                  className={styles.authUserEmail}
+                  title={`${authUser.email} — dialogue is saved when a run completes`}
+                >
+                  {authUser.email}
+                </span>
+                <button
+                  type="button"
+                  className={styles.authOutBtn}
+                  onClick={() => void signOut()}
+                >
+                  Sign out
+                </button>
+              </>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  className={styles.authGoogleBtn}
+                  disabled={authBusy}
+                  onClick={() => void signInWithGoogle()}
+                  title="Sign in with Google"
+                >
+                  Google
+                </button>
+                <span className={styles.authSep} aria-hidden>
+                  ·
+                </span>
+                <input
+                  className={styles.authEmailInput}
+                  type="email"
+                  autoComplete="email"
+                  placeholder="Email for chat logs"
+                  value={authEmail}
+                  onChange={(e) => setAuthEmail(e.target.value)}
+                />
+                <button
+                  type="button"
+                  className={styles.authLinkBtn}
+                  disabled={authBusy || !authEmail.trim()}
+                  onClick={() => void sendMagicLink()}
+                >
+                  {authBusy ? "…" : "Magic link"}
+                </button>
+              </>
+            )}
+            {authError ? (
+              <span className={styles.authError}>{authError}</span>
+            ) : null}
+            {authBanner ? (
+              <span className={styles.authOk}>{authBanner}</span>
+            ) : null}
           </div>
-        )}
+
+          {!isIdle && (
+            <>
+              <div className={styles.statusChips}>
+                <StatusChip label="Dialogue" status={qualStatus} />
+                {hasGoal && (
+                  <StatusChip label="Strategy" status={mctsStatus} />
+                )}
+              </div>
+              <button className={styles.resetBtn} onClick={reset}>
+                ← New
+              </button>
+            </>
+          )}
+        </div>
       </header>
 
       {/* ── Idle hero ── */}
