@@ -1,18 +1,22 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import Link from "next/link";
 import Sidebar from "@/components/Sidebar";
 import TopNav from "@/components/TopNav";
-import { getAllRuns, StoredRun } from "@/lib/runStore";
+import { getAllRuns, deleteRun, clearRuns, StoredRun } from "@/lib/runStore";
 
 // ── Thumbnail ────────────────────────────────────────────────────────────────
 
-function ScenarioThumbnail({ run, idx }: { run: StoredRun; idx: number }) {
-  const score = run.mctsResult?.nodes[run.mctsResult.best_node_id ?? ""]?.ensemble_result?.mean_score ?? 0.5;
-  const hue = Math.round(score * 120); // 0 = red, 120 = green
-  const nodes = run.mctsResult?.total_nodes_explored ?? 0;
+function ScenarioThumbnail({ run }: { run: StoredRun }) {
+  const variantCount = run.qualResult?.simulations?.length ?? 0;
+  const totalTurns = run.qualResult?.simulations?.reduce(
+    (sum, sim) => sum + sim.attempts.reduce((s, a) => s + a.turns.length, 0),
+    0
+  ) ?? 0;
+  const hue = variantCount > 0 ? (totalTurns > 10 ? 120 : totalTurns > 5 ? 60 : 30) : 0;
 
-  // Generate deterministic "scatter" points from run id
+  // Generate deterministic scatter points from run id
   const pts = Array.from({ length: 12 }, (_, i) => {
     const hash = (run.id.charCodeAt(i % run.id.length) * (i + 7) * 31) % 1000;
     return { x: (hash % 280) + 10, y: ((hash * 17) % 160) + 10 };
@@ -31,15 +35,17 @@ function ScenarioThumbnail({ run, idx }: { run: StoredRun; idx: number }) {
         const next = pts[(i + 1) % 6];
         return <line key={i} x1={p.x} y1={p.y} x2={next.x} y2={next.y} stroke={`hsl(${hue}, 50%, 40%)`} strokeWidth={1.5} opacity={0.4} strokeDasharray="4 3" />;
       })}
-      {/* Scatter points */}
-      {pts.map((p, i) => (
+      {/* Scatter points — one per variant */}
+      {pts.slice(0, Math.max(3, variantCount)).map((p, i) => (
         <circle key={i} cx={p.x} cy={p.y} r={i === 0 ? 8 : 4} fill={`hsl(${hue}, 60%, ${i === 0 ? 40 : 55}%)`} opacity={i === 0 ? 0.9 : 0.5} />
       ))}
-      {/* Bar chart at bottom */}
-      {Array.from({ length: 6 }, (_, i) => {
-        const h = ((nodes + i * 7) % 50) + 15;
+      {/* Turn-count bars at bottom */}
+      {run.qualResult?.simulations?.map((sim, i) => {
+        const turns = sim.attempts.reduce((s, a) => s + a.turns.length, 0);
+        const h = Math.min(80, Math.max(15, turns * 4));
         return (
-          <rect key={i} x={i * 46 + 14} y={180 - h - 10} width={28} height={h} rx={3} fill={`hsl(${hue}, 50%, 50%)`} opacity={0.35 + i * 0.05} />
+          <rect key={i} x={i * 80 + 30} y={180 - h - 10} width={50} height={h} rx={3}
+            fill={sim.status === "completed" ? `hsl(${hue}, 50%, 50%)` : `hsl(0, 50%, 60%)`} opacity={0.45} />
         );
       })}
     </svg>
@@ -49,16 +55,16 @@ function ScenarioThumbnail({ run, idx }: { run: StoredRun; idx: number }) {
 // ── Status helpers ───────────────────────────────────────────────────────────
 
 function getStatus(run: StoredRun): { label: string; colorClass: string } {
-  const score = run.mctsResult?.nodes[run.mctsResult.best_node_id ?? ""]?.ensemble_result?.mean_score ?? null;
-  if (score == null) return { label: "Partial", colorClass: "bg-tertiary text-on-tertiary" };
-  if (score >= 0.85) return { label: "Masterpiece", colorClass: "bg-primary text-on-primary" };
-  if (score >= 0.70) return { label: "Successful", colorClass: "bg-tertiary text-on-tertiary" };
-  if (score >= 0.55) return { label: "Steady", colorClass: "bg-secondary text-on-secondary" };
-  return { label: "Hazardous", colorClass: "bg-secondary text-on-secondary" };
+  if (!run.qualResult) return { label: "Partial", colorClass: "bg-tertiary text-on-tertiary" };
+  const sims = run.qualResult.simulations ?? [];
+  const completed = sims.filter((s) => s.status === "completed").length;
+  if (completed === sims.length && sims.length > 0) return { label: "All Passed", colorClass: "bg-primary text-on-primary" };
+  if (completed > 0) return { label: "Mixed", colorClass: "bg-tertiary text-on-tertiary" };
+  return { label: "Failed", colorClass: "bg-secondary text-on-secondary" };
 }
 
 function formatDate(ts: number): string {
-  return new Date(ts).toLocaleDateString("en-US", { month: "short", year: "numeric" });
+  return new Date(ts).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
 }
 
 // ── Component ────────────────────────────────────────────────────────────────
@@ -70,14 +76,33 @@ export default function RepositoryPage() {
     setRuns(getAllRuns());
   }, []);
 
-  const totalExplored = runs.reduce((sum, r) => sum + (r.mctsResult?.total_nodes_explored ?? 0), 0);
-  const avgScore =
-    runs.length > 0
-      ? runs.reduce((sum, r) => {
-          const s = r.mctsResult?.nodes[r.mctsResult.best_node_id ?? ""]?.ensemble_result?.mean_score ?? 0.5;
-          return sum + s;
-        }, 0) / runs.length
-      : null;
+  // Aggregate stats from qualitative data
+  const totalVariants = runs.reduce(
+    (sum, r) => sum + (r.qualResult?.simulations?.length ?? 0), 0
+  );
+  const totalDialogueTurns = runs.reduce(
+    (sum, r) =>
+      sum +
+      (r.qualResult?.simulations?.reduce(
+        (vs, sim) => vs + sim.attempts.reduce((as, a) => as + a.turns.length, 0),
+        0
+      ) ?? 0),
+    0
+  );
+  const completedVariants = runs.reduce(
+    (sum, r) => sum + (r.qualResult?.simulations?.filter((s) => s.status === "completed").length ?? 0),
+    0
+  );
+
+  function handleDelete(id: string) {
+    deleteRun(id);
+    setRuns(getAllRuns());
+  }
+
+  function handleClearAll() {
+    clearRuns();
+    setRuns([]);
+  }
 
   return (
     <div className="min-h-screen bg-surface">
@@ -85,6 +110,15 @@ export default function RepositoryPage() {
       <div className="flex">
         <Sidebar />
         <main className="ml-64 flex-1 px-8 py-12">
+          {/* Back button */}
+          <Link
+            href="/"
+            className="inline-flex items-center gap-2 text-sm font-bold text-primary hover:text-primary-dim transition-colors mb-6 font-[family-name:var(--font-label)]"
+          >
+            <span className="material-symbols-outlined text-lg">arrow_back</span>
+            Back to Home
+          </Link>
+
           {/* Hero */}
           <section className="mb-16 relative overflow-hidden rounded-[2.5rem] checkered-pattern p-12 wobbly-1">
             <div className="relative z-10 max-w-2xl">
@@ -92,104 +126,153 @@ export default function RepositoryPage() {
                 Strategy Repository
               </h1>
               <p className="text-lg text-on-secondary-container/80 leading-relaxed">
-                Simulation History &amp; Results Library. Every simulation run is archived here with full scoring and strategy breakdowns.
+                Simulation History &amp; Results Library. Every qualitative simulation run is archived here
+                with full dialogue, variant breakdowns, and comparative rankings.
               </p>
-              <div className="flex gap-4 mt-8">
+              <div className="flex gap-4 mt-8 flex-wrap">
                 <div className="bg-surface-container-lowest p-6 wobbly-2 shadow-sm inline-block">
                   <p className="font-[family-name:var(--font-label)] text-xs uppercase tracking-widest text-outline">
-                    Avg. Vitality Score
+                    Variants Completed
                   </p>
                   <p className="text-4xl font-[family-name:var(--font-headline)] font-extrabold text-primary">
-                    {avgScore != null ? `${(avgScore * 100).toFixed(1)}%` : "—"}
+                    {completedVariants > 0 ? `${completedVariants}/${totalVariants}` : "—"}
                   </p>
                 </div>
                 <div className="bg-surface-container-lowest p-6 wobbly-1 shadow-sm inline-block">
                   <p className="font-[family-name:var(--font-label)] text-xs uppercase tracking-widest text-outline">
-                    Total Nodes Explored
+                    Total Dialogue Turns
                   </p>
                   <p className="text-4xl font-[family-name:var(--font-headline)] font-extrabold text-tertiary">
-                    {totalExplored > 0 ? totalExplored.toLocaleString() : "—"}
+                    {totalDialogueTurns > 0 ? totalDialogueTurns.toLocaleString() : "—"}
+                  </p>
+                </div>
+                <div className="bg-surface-container-lowest p-6 wobbly-2 shadow-sm inline-block">
+                  <p className="font-[family-name:var(--font-label)] text-xs uppercase tracking-widest text-outline">
+                    Simulations Run
+                  </p>
+                  <p className="text-4xl font-[family-name:var(--font-headline)] font-extrabold text-secondary">
+                    {runs.length > 0 ? runs.length : "—"}
                   </p>
                 </div>
               </div>
             </div>
           </section>
 
+          {/* Clear stale data button */}
+          {runs.length > 0 && (
+            <div className="flex justify-end mb-6">
+              <button
+                onClick={handleClearAll}
+                className="text-xs font-bold text-secondary hover:text-error transition-colors font-[family-name:var(--font-label)] uppercase tracking-widest flex items-center gap-1"
+              >
+                <span className="material-symbols-outlined text-sm">delete_sweep</span>
+                Clear All Past Results
+              </button>
+            </div>
+          )}
+
           {/* Archive Grid */}
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-12">
             {runs.map((run, idx) => {
               const { label, colorClass } = getStatus(run);
-              const score = run.mctsResult?.nodes[run.mctsResult.best_node_id ?? ""]?.ensemble_result?.mean_score ?? null;
-              const nodes = run.mctsResult?.total_nodes_explored ?? 0;
+              const sims = run.qualResult?.simulations ?? [];
+              const variantCount = sims.length;
+              const completed = sims.filter((s) => s.status === "completed").length;
+              const turns = sims.reduce(
+                (vs, sim) => vs + sim.attempts.reduce((as, a) => as + a.turns.length, 0),
+                0
+              );
+              const topRanked = run.qualResult?.comparative_summary?.ranked_approaches?.[0];
 
               return (
-                <a
+                <div
                   key={run.id}
-                  href="/analytics"
-                  className={`bg-surface-container-lowest p-4 ${idx % 2 === 0 ? "wobbly-1" : "wobbly-2"} polaroid-shadow flex flex-col group cursor-pointer transition-transform hover:-translate-y-2 no-underline`}
+                  className={`bg-surface-container-lowest p-4 ${idx % 2 === 0 ? "wobbly-1" : "wobbly-2"} polaroid-shadow flex flex-col group relative`}
                 >
-                  {/* Thumbnail */}
-                  <div className="aspect-square bg-surface-container overflow-hidden rounded-lg mb-6 relative">
-                    <ScenarioThumbnail run={run} idx={idx} />
-                    <div className={`absolute top-4 right-4 ${colorClass} px-3 py-1 rounded-full font-[family-name:var(--font-label)] text-[10px] uppercase tracking-widest`}>
-                      {label}
-                    </div>
-                    <div className="absolute bottom-4 left-4 bg-white/90 backdrop-blur p-2 rounded-lg border border-outline-variant/30 flex items-center gap-2">
-                      <div className="w-8 h-8 rounded bg-surface-container flex items-center justify-center overflow-hidden">
-                        <span className="material-symbols-outlined text-primary text-sm">account_tree</span>
-                      </div>
-                      <div className="flex flex-col">
-                        <span className="text-[8px] font-[family-name:var(--font-label)] font-bold uppercase text-outline">Nodes Explored</span>
-                        <span className="text-[10px] font-[family-name:var(--font-headline)] font-bold">
-                          {nodes > 0 ? nodes.toLocaleString() : "—"}
-                        </span>
-                      </div>
-                    </div>
-                  </div>
+                  {/* Delete button */}
+                  <button
+                    onClick={() => handleDelete(run.id)}
+                    className="absolute top-3 right-3 z-10 w-7 h-7 rounded-full bg-surface-container-high flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity hover:bg-error-container"
+                    title="Remove from archive"
+                  >
+                    <span className="material-symbols-outlined text-sm text-on-surface-variant">close</span>
+                  </button>
 
-                  <div className="px-2 pb-4">
-                    <div className="flex justify-between items-start mb-2">
-                      <h3 className="text-xl font-[family-name:var(--font-headline)] font-extrabold tracking-tight leading-tight max-w-[70%]">
-                        {run.scenario.slice(0, 40)}{run.scenario.length > 40 ? "…" : ""}
-                      </h3>
-                      <span className="text-xs font-[family-name:var(--font-label)] text-outline">{formatDate(run.timestamp)}</span>
+                  <Link href="/analytics" className="flex flex-col flex-1 cursor-pointer no-underline">
+                    {/* Thumbnail */}
+                    <div className="aspect-square bg-surface-container overflow-hidden rounded-lg mb-6 relative">
+                      <ScenarioThumbnail run={run} />
+                      <div className={`absolute top-4 right-4 ${colorClass} px-3 py-1 rounded-full font-[family-name:var(--font-label)] text-[10px] uppercase tracking-widest`}>
+                        {label}
+                      </div>
+                      <div className="absolute bottom-4 left-4 bg-white/90 backdrop-blur p-2 rounded-lg border border-outline-variant/30 flex items-center gap-2">
+                        <div className="w-8 h-8 rounded bg-surface-container flex items-center justify-center overflow-hidden">
+                          <span className="material-symbols-outlined text-primary text-sm">groups</span>
+                        </div>
+                        <div className="flex flex-col">
+                          <span className="text-[8px] font-[family-name:var(--font-label)] font-bold uppercase text-outline">Variants</span>
+                          <span className="text-[10px] font-[family-name:var(--font-headline)] font-bold">
+                            {variantCount > 0 ? `${completed}/${variantCount}` : "—"}
+                          </span>
+                        </div>
+                      </div>
                     </div>
-                    {run.goal && (
-                      <p className="text-[10px] font-bold text-primary font-[family-name:var(--font-label)] uppercase tracking-widest mb-1">
-                        Goal: {run.goal.slice(0, 50)}{run.goal.length > 50 ? "…" : ""}
+
+                    <div className="px-2 pb-4">
+                      <div className="flex justify-between items-start mb-2">
+                        <h3 className="text-xl font-[family-name:var(--font-headline)] font-extrabold tracking-tight leading-tight max-w-[70%]">
+                          {run.scenario.slice(0, 40)}{run.scenario.length > 40 ? "…" : ""}
+                        </h3>
+                        <span className="text-xs font-[family-name:var(--font-label)] text-outline">{formatDate(run.timestamp)}</span>
+                      </div>
+                      {run.goal && (
+                        <p className="text-[10px] font-bold text-primary font-[family-name:var(--font-label)] uppercase tracking-widest mb-1">
+                          Goal: {run.goal.slice(0, 50)}{run.goal.length > 50 ? "…" : ""}
+                        </p>
+                      )}
+                      <p className="text-sm text-on-surface-variant mb-4 leading-snug">
+                        {run.qualSummary ? run.qualSummary.slice(0, 100) + (run.qualSummary.length > 100 ? "…" : "") : "No summary available."}
                       </p>
-                    )}
-                    <p className="text-sm text-on-surface-variant mb-6 leading-snug">
-                      {run.qualSummary ? run.qualSummary.slice(0, 100) + (run.qualSummary.length > 100 ? "…" : "") : "No summary available."}
-                    </p>
-                    <div className="flex justify-between items-center border-t border-dashed border-outline-variant pt-4">
-                      <div className="flex items-center gap-1 text-primary">
-                        <span className="material-symbols-outlined text-sm">speed</span>
-                        <span className="text-xs font-bold font-[family-name:var(--font-label)]">
-                          {score != null ? `${(score * 100).toFixed(1)}% Score` : "No score"}
-                        </span>
-                      </div>
-                      <div className="flex items-center gap-1 text-secondary">
-                        <span className="material-symbols-outlined text-sm">account_tree</span>
-                        <span className="text-xs font-bold font-[family-name:var(--font-label)]">
-                          {nodes > 0 ? `${nodes} Nodes` : "Qual only"}
-                        </span>
+
+                      {/* Top ranked variant */}
+                      {topRanked && (
+                        <div className="bg-primary/5 border border-primary/10 rounded-lg px-3 py-2 mb-4">
+                          <span className="text-[9px] font-bold text-primary uppercase tracking-widest font-[family-name:var(--font-label)]">
+                            Top Strategy: #{topRanked.rank}
+                          </span>
+                          <p className="text-xs font-bold text-on-surface mt-0.5">{topRanked.title}</p>
+                        </div>
+                      )}
+
+                      <div className="flex justify-between items-center border-t border-dashed border-outline-variant pt-4">
+                        <div className="flex items-center gap-1 text-primary">
+                          <span className="material-symbols-outlined text-sm">forum</span>
+                          <span className="text-xs font-bold font-[family-name:var(--font-label)]">
+                            {turns > 0 ? `${turns} Turns` : "No dialogue"}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-1 text-secondary">
+                          <span className="material-symbols-outlined text-sm">compare_arrows</span>
+                          <span className="text-xs font-bold font-[family-name:var(--font-label)]">
+                            {variantCount > 0 ? `${variantCount} Variants` : "Qual only"}
+                          </span>
+                        </div>
                       </div>
                     </div>
-                  </div>
-                </a>
+                  </Link>
+                </div>
               );
             })}
 
             {/* Empty state card */}
-            <a
+            <Link
               href="/pond"
-              className="border-4 border-dashed border-outline-variant p-8 wobbly-2 flex flex-col items-center justify-center text-center opacity-40 hover:opacity-80 transition-opacity cursor-pointer no-underline"
+              className="border-4 border-dashed border-outline-variant p-8 wobbly-2 flex flex-col items-center justify-center text-center opacity-40 hover:opacity-80 transition-opacity cursor-pointer no-underline min-h-[300px]"
             >
               <span className="material-symbols-outlined text-6xl mb-4">note_add</span>
               <h3 className="text-lg font-[family-name:var(--font-headline)] font-bold">Archive New Simulation</h3>
               <p className="text-xs font-[family-name:var(--font-label)] mt-2">Run a simulation to populate this archive.</p>
-            </a>
+            </Link>
           </div>
 
           {/* Goose Callout */}
@@ -203,8 +286,8 @@ export default function RepositoryPage() {
                   <p className="text-sm font-bold font-[family-name:var(--font-headline)] mb-1">Gander&apos;s Tip</p>
                   <p className="text-xs text-on-surface-variant">
                     {runs.length > 0
-                      ? `${runs.length} simulation${runs.length > 1 ? "s" : ""} archived. Click any card to view full analytics.`
-                      : "Click any strategy card to view the full simulation breakdown. Each archive preserves the complete MCTS tree and dialogue history."}
+                      ? `${runs.length} simulation${runs.length > 1 ? "s" : ""} archived. Click any card to view full analytics and variant breakdowns.`
+                      : "Click any strategy card to view the full simulation breakdown. Each archive preserves the complete dialogue and comparative analysis."}
                   </p>
                 </div>
               </div>

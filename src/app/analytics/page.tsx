@@ -1,26 +1,31 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import Link from "next/link";
 import Sidebar from "@/components/Sidebar";
 import TopNav from "@/components/TopNav";
-import { getLatestRun, StoredRun, MCTSNode } from "@/lib/runStore";
+import {
+  getLatestRun,
+  StoredRun,
+  VariantRunResult,
+  ComparativeSummary,
+} from "@/lib/runStore";
 
 // ── Helpers ─────────────────────────────────────────────────────────────────
 
-function classifyNodes(nodes: Record<string, MCTSNode>) {
-  const all = Object.values(nodes);
-  const tiers = [
-    all.filter((n) => n.depth === 0),
-    all.filter((n) => n.depth === 1 || n.depth === 2),
-    all.filter((n) => n.depth >= 3),
-  ];
-  return tiers.map((tier) => ({
-    total: tier.length,
-    retained: tier.filter((n) => !n.pruned).length,
-  }));
+function countTurns(variant: VariantRunResult): number {
+  return variant.attempts.reduce((sum, a) => sum + a.turns.length, 0);
 }
 
-const TIER_LABELS = ["Tier I: Roots", "Tier II: Branches", "Tier III: Blooms"];
+function countAttempts(variant: VariantRunResult): number {
+  return variant.attempts.length;
+}
+
+const VARIANT_COLORS = [
+  { bar: "bg-primary", barFaded: "bg-primary/30", text: "text-primary", ring: "ring-primary/30", badge: "bg-primary/10 text-primary" },
+  { bar: "bg-tertiary", barFaded: "bg-tertiary/30", text: "text-tertiary", ring: "ring-tertiary/30", badge: "bg-tertiary/10 text-tertiary" },
+  { bar: "bg-secondary", barFaded: "bg-secondary/30", text: "text-secondary", ring: "ring-secondary/30", badge: "bg-secondary/10 text-secondary" },
+];
 
 // ── Component ────────────────────────────────────────────────────────────────
 
@@ -31,37 +36,25 @@ export default function AnalyticsPage() {
     setRun(getLatestRun());
   }, []);
 
-  const mcts = run?.mctsResult ?? null;
-  const bestNode = mcts && mcts.best_node_id ? mcts.nodes[mcts.best_node_id] : null;
-  const ensemble = bestNode?.ensemble_result ?? null;
+  const qualResult = run?.qualResult ?? null;
+  const simulations = qualResult?.simulations ?? [];
+  const comparative: ComparativeSummary | null = qualResult?.comparative_summary ?? null;
 
   // Derived stats
-  const vitality = ensemble ? Math.round(ensemble.mean_score * 100 * 10) / 10 : null;
-  const stdScore = ensemble ? Math.round(ensemble.std_score * 1000) / 1000 : null;
-  const robustness = ensemble ? Math.round(ensemble.robustness_index * 1000) / 1000 : null;
-  const pSuccess = ensemble ? Math.round(ensemble.p_success * 100) : null;
-  const totalExplored = mcts?.total_nodes_explored ?? 0;
-  const totalPruned = mcts?.total_nodes_pruned ?? 0;
+  const totalTurns = simulations.reduce((sum, sim) => sum + countTurns(sim), 0);
+  const totalAttempts = simulations.reduce((sum, sim) => sum + countAttempts(sim), 0);
+  const completedVariants = simulations.filter((s) => s.status === "completed").length;
+  const failedVariants = simulations.filter((s) => s.status === "failed").length;
 
-  // Gauge: circumference ≈ 603 for r=96
+  // Max turns across variants for bar scaling
+  const maxTurns = Math.max(1, ...simulations.map(countTurns));
+
+  const hasData = simulations.length > 0;
+
+  // Gauge for completion rate
   const CIRC = 603;
-  const gaugeOffset = vitality != null ? CIRC * (1 - vitality / 100) : CIRC;
-
-  // Tier counts
-  const tiers = mcts ? classifyNodes(mcts.nodes) : null;
-
-  // Trial results for scatter (from best node or any node that has results)
-  const trialResults = ensemble?.trial_results ?? [];
-
-  // Scatter point coords from trial results
-  const scatterPoints = trialResults.map((t, i) => ({
-    x: Math.round((t.final_rating / 5) * 85 + 5),
-    y: Math.round((t.score) * 80 + 5),
-    passed: t.passed,
-    name: t.scenario_name,
-  }));
-
-  const hasData = !!mcts;
+  const completionPct = simulations.length > 0 ? (completedVariants / simulations.length) * 100 : 0;
+  const gaugeOffset = CIRC * (1 - completionPct / 100);
 
   return (
     <div className="min-h-screen bg-surface">
@@ -69,6 +62,15 @@ export default function AnalyticsPage() {
       <div className="flex">
         <Sidebar />
         <main className="ml-64 pt-8 pb-16 px-12 min-h-screen space-y-10">
+          {/* Back button */}
+          <Link
+            href="/repository"
+            className="inline-flex items-center gap-2 text-sm font-bold text-primary hover:text-primary-dim transition-colors font-[family-name:var(--font-label)]"
+          >
+            <span className="material-symbols-outlined text-lg">arrow_back</span>
+            Back to Repository
+          </Link>
+
           {/* Header */}
           <section className="flex flex-col gap-2">
             <div className="flex items-center gap-4">
@@ -82,7 +84,7 @@ export default function AnalyticsPage() {
               <div className="h-[2px] flex-1 bg-gradient-to-r from-primary/20 to-transparent" />
             </div>
             <h2 className="text-5xl font-extrabold text-on-surface tracking-tight font-[family-name:var(--font-headline)]">
-              Intelligence Growth Feed
+              Flock Analytics
             </h2>
             {run && (
               <p className="text-sm text-on-surface-variant font-[family-name:var(--font-label)]">
@@ -102,9 +104,9 @@ export default function AnalyticsPage() {
                 <h3 className="text-xl font-extrabold font-[family-name:var(--font-headline)] mb-2">No simulation data yet</h3>
                 <p className="text-sm text-on-surface-variant">
                   Run a simulation from the{" "}
-                  <a href="/pond" className="text-primary font-bold underline">
+                  <Link href="/pond" className="text-primary font-bold underline">
                     Strategy Pond
-                  </a>{" "}
+                  </Link>{" "}
                   to populate this dashboard.
                 </p>
               </div>
@@ -113,19 +115,19 @@ export default function AnalyticsPage() {
 
           {hasData && (
             <div className="grid grid-cols-12 gap-8">
-              {/* Convergence Map */}
+              {/* ── Variant Dialogue Breakdown ─────────────────────────────── */}
               <div className="col-span-8 bg-surface-container-lowest border-2 border-on-surface/10 p-10 hand-drawn-border shadow-[4px_4px_0px_#312e29] flex flex-col min-h-[400px]">
                 <div className="flex justify-between items-start mb-8">
                   <div>
                     <h3 className="text-2xl font-extrabold text-on-surface font-[family-name:var(--font-headline)]">
-                      Convergence Map
+                      Variant Dialogue Breakdown
                     </h3>
                     <p className="text-xs text-on-surface-variant font-bold uppercase tracking-widest font-[family-name:var(--font-label)]">
-                      Strategy Distribution Efficiency
+                      Turns per Strategy Variant
                     </p>
                   </div>
                   <span className="px-4 py-1 bg-primary/10 text-primary rounded-full font-bold text-[10px] tracking-widest border border-primary/20 uppercase font-[family-name:var(--font-label)]">
-                    {totalExplored} Nodes
+                    {simulations.length} Variants
                   </span>
                 </div>
 
@@ -138,72 +140,73 @@ export default function AnalyticsPage() {
                     }}
                   />
 
-                  {/* Trial result bars */}
-                  {trialResults.length > 0 ? (
-                    <div className="absolute inset-0 flex items-end gap-3 px-8 pb-10 pt-6">
-                      {trialResults.map((t, i) => (
-                        <div key={i} className="flex-1 flex flex-col items-center gap-2">
-                          <div className="relative w-full flex flex-col justify-end" style={{ height: 160 }}>
+                  {/* Turn count bars */}
+                  <div className="absolute inset-0 flex items-end gap-6 px-8 pb-10 pt-6">
+                    {simulations.map((sim, i) => {
+                      const turns = countTurns(sim);
+                      const attempts = countAttempts(sim);
+                      const vc = VARIANT_COLORS[i % VARIANT_COLORS.length];
+                      const pct = Math.max(8, (turns / maxTurns) * 200);
+                      return (
+                        <div key={sim.variant_id} className="flex-1 flex flex-col items-center gap-2">
+                          <div className="relative w-full flex flex-col justify-end" style={{ height: 220 }}>
                             <div
-                              className={`w-full rounded-t-lg transition-all ${t.passed ? "bg-primary/70" : "bg-secondary/50"}`}
-                              style={{ height: `${Math.max(8, t.score * 160)}px` }}
-                              title={`${t.scenario_name}: ${(t.score * 100).toFixed(1)}%`}
+                              className={`w-full rounded-t-lg transition-all ${sim.status === "completed" ? vc.bar : "bg-secondary/50"}`}
+                              style={{ height: `${pct}px` }}
+                              title={`${sim.title}: ${turns} turns, ${attempts} attempt(s)`}
                             />
                           </div>
-                          <span className="text-[8px] font-bold text-on-surface/40 font-[family-name:var(--font-label)] text-center leading-tight" style={{ maxWidth: 60 }}>
-                            {t.scenario_name.split(" ").slice(0, 2).join(" ")}
+                          <span className={`text-[9px] font-bold ${vc.text} font-[family-name:var(--font-label)] text-center leading-tight`} style={{ maxWidth: 100 }}>
+                            {sim.title}
+                          </span>
+                          <span className="text-[8px] text-on-surface/40 font-[family-name:var(--font-label)]">
+                            {turns} turns · {attempts} att.
                           </span>
                         </div>
-                      ))}
-                    </div>
-                  ) : (
-                    <div className="absolute inset-0 flex items-center justify-center">
-                      <svg className="w-full h-full opacity-20" viewBox="0 0 800 300">
-                        <path d="M 50,250 Q 150,100 250,180 T 450,80 T 650,120 T 750,60" fill="none" stroke="#476500" strokeWidth="3" strokeDasharray="8 4" />
-                      </svg>
-                    </div>
-                  )}
+                      );
+                    })}
+                  </div>
 
                   {/* Legend */}
                   <div className="absolute bottom-6 right-6 flex gap-6 bg-white/90 p-4 rounded-xl border-2 border-on-surface/10 backdrop-blur-sm shadow-sm">
                     <div className="flex flex-col">
                       <span className="text-[9px] font-extrabold text-on-surface/40 uppercase font-[family-name:var(--font-label)]">
-                        Risk Alpha
+                        Total Turns
                       </span>
                       <span className="text-lg font-extrabold text-primary font-[family-name:var(--font-headline)]">
-                        {stdScore != null ? stdScore.toFixed(3) : "—"}
+                        {totalTurns}
                       </span>
                     </div>
                     <div className="w-[2px] h-10 bg-on-surface/5" />
                     <div className="flex flex-col">
                       <span className="text-[9px] font-extrabold text-on-surface/40 uppercase font-[family-name:var(--font-label)]">
-                        Resonance
+                        Attempts
                       </span>
                       <span className="text-lg font-extrabold text-secondary font-[family-name:var(--font-headline)]">
-                        {pSuccess != null ? `${pSuccess}%` : "—"}
+                        {totalAttempts}
                       </span>
                     </div>
                     <div className="w-[2px] h-10 bg-on-surface/5" />
                     <div className="flex flex-col">
                       <span className="text-[9px] font-extrabold text-on-surface/40 uppercase font-[family-name:var(--font-label)]">
-                        Robustness
+                        Passed
                       </span>
                       <span className="text-lg font-extrabold text-tertiary font-[family-name:var(--font-headline)]">
-                        {robustness != null ? robustness.toFixed(3) : "—"}
+                        {completedVariants}/{simulations.length}
                       </span>
                     </div>
                   </div>
                 </div>
               </div>
 
-              {/* Growth Confidence Gauge */}
+              {/* ── Completion Gauge ──────────────────────────────────────── */}
               <div className="col-span-4 bg-surface-container-lowest border-2 border-on-surface/10 p-10 hand-drawn-border shadow-[4px_4px_0px_#312e29] flex flex-col items-center justify-between">
                 <div className="w-full text-left">
                   <h3 className="text-2xl font-extrabold text-on-surface font-[family-name:var(--font-headline)]">
-                    Growth Confidence
+                    Success Rate
                   </h3>
                   <p className="text-xs text-on-surface-variant font-bold uppercase tracking-widest font-[family-name:var(--font-label)]">
-                    Aggregate Vitality Vector
+                    Variant Completion
                   </p>
                 </div>
 
@@ -227,10 +230,10 @@ export default function AnalyticsPage() {
                   </svg>
                   <div className="absolute flex flex-col items-center">
                     <span className="text-6xl font-extrabold text-on-surface tracking-tighter font-[family-name:var(--font-headline)]">
-                      {vitality != null ? vitality : "—"}
+                      {Math.round(completionPct)}
                     </span>
                     <span className="text-[10px] font-extrabold text-on-surface/40 uppercase tracking-[0.2em] mt-1 font-[family-name:var(--font-label)]">
-                      Vitality Score
+                      % Complete
                     </span>
                   </div>
                 </div>
@@ -238,158 +241,202 @@ export default function AnalyticsPage() {
                 <div className="w-full grid grid-cols-2 gap-4">
                   <div className="bg-white p-4 rounded-xl border-2 border-on-surface/5 flex flex-col gap-1">
                     <span className="text-[9px] font-extrabold text-on-surface/30 uppercase tracking-widest font-[family-name:var(--font-label)]">
-                      Floor
+                      Completed
                     </span>
                     <span className="text-xl font-extrabold text-primary font-[family-name:var(--font-headline)]">
-                      {ensemble ? (ensemble.floor_score * 100).toFixed(1) : "—"}
+                      {completedVariants}
                     </span>
                   </div>
                   <div className="bg-white p-4 rounded-xl border-2 border-on-surface/5 flex flex-col gap-1">
                     <span className="text-[9px] font-extrabold text-on-surface/30 uppercase tracking-widest font-[family-name:var(--font-label)]">
-                      Ceiling
+                      Failed
                     </span>
                     <span className="text-xl font-extrabold text-secondary font-[family-name:var(--font-headline)]">
-                      {ensemble ? (ensemble.ceiling_score * 100).toFixed(1) : "—"}
+                      {failedVariants}
                     </span>
                   </div>
                 </div>
               </div>
 
-              {/* Pruning Metrics */}
-              <div className="col-span-5 bg-surface-container-lowest border-2 border-on-surface/10 p-10 hand-drawn-border shadow-[4px_4px_0px_#312e29] flex flex-col gap-8">
+              {/* ── Variant Detail Cards ─────────────────────────────────── */}
+              <div className="col-span-12 bg-surface-container-lowest border-2 border-on-surface/10 p-10 hand-drawn-border shadow-[4px_4px_0px_#312e29] flex flex-col gap-8">
                 <div>
                   <h3 className="text-2xl font-extrabold text-on-surface font-[family-name:var(--font-headline)]">
-                    Pruning Metrics
+                    Strategy Variant Results
                   </h3>
                   <p className="text-xs text-on-surface-variant font-bold uppercase tracking-widest font-[family-name:var(--font-label)]">
-                    Node Retention vs. Shedding — {totalExplored} explored, {totalPruned} pruned
+                    Per-Variant Breakdown — {simulations.length} variants, {totalAttempts} total attempts
                   </p>
                 </div>
 
-                <div className="flex-1 space-y-8">
-                  {tiers
-                    ? tiers.map(({ total, retained }, i) => {
-                        const retainedPct = total > 0 ? Math.round((retained / total) * 100) : 0;
-                        return (
-                          <div key={i} className="space-y-3">
-                            <div className="flex justify-between items-end">
-                              <span className="text-[10px] font-extrabold text-on-surface/60 uppercase tracking-widest font-[family-name:var(--font-label)]">
-                                {TIER_LABELS[i]}
-                              </span>
-                              <span className="text-xs font-bold text-on-surface">
-                                {retained}/{total} Nodes
-                              </span>
-                            </div>
-                            <div className="h-4 bg-on-surface/5 rounded-full overflow-hidden relative border-2 border-on-surface/10">
-                              <div className="absolute left-0 top-0 h-full bg-primary" style={{ width: `${retainedPct}%` }} />
-                              <div className="absolute top-0 h-full bg-secondary/30" style={{ left: `${retainedPct}%`, width: `${100 - retainedPct}%` }} />
-                            </div>
-                          </div>
-                        );
-                      })
-                    : TIER_LABELS.map((tier) => (
-                        <div key={tier} className="space-y-3">
-                          <div className="flex justify-between items-end">
-                            <span className="text-[10px] font-extrabold text-on-surface/60 uppercase tracking-widest font-[family-name:var(--font-label)]">
-                              {tier}
-                            </span>
-                            <span className="text-xs font-bold text-on-surface">—</span>
-                          </div>
-                          <div className="h-4 bg-on-surface/5 rounded-full border-2 border-on-surface/10" />
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+                  {simulations.map((sim, i) => {
+                    const vc = VARIANT_COLORS[i % VARIANT_COLORS.length];
+                    const turns = countTurns(sim);
+                    const attempts = countAttempts(sim);
+                    const passedAttempts = sim.attempts.filter((a) => a.passed).length;
+
+                    return (
+                      <div key={sim.variant_id} className={`p-6 rounded-xl border-2 border-on-surface/5 ring-2 ${vc.ring} flex flex-col gap-4`}>
+                        <div className="flex items-center justify-between">
+                          <h4 className={`text-lg font-extrabold font-[family-name:var(--font-headline)] ${vc.text}`}>
+                            {sim.title}
+                          </h4>
+                          <span className={`text-[10px] px-2 py-0.5 rounded-full font-bold font-[family-name:var(--font-label)] ${
+                            sim.status === "completed" ? "bg-primary/10 text-primary" : "bg-secondary/10 text-secondary"
+                          }`}>
+                            {sim.status === "completed" ? "✓ PASSED" : "✗ FAILED"}
+                          </span>
                         </div>
-                      ))}
-                </div>
 
-                <div className="p-6 bg-primary/5 rounded-xl border-2 border-primary/10">
-                  <p className="font-medium text-xs text-on-surface-variant/80 leading-relaxed italic">
-                    &ldquo;Pruning fragile strategies allows focus to reach the core robust paths.&rdquo;
-                  </p>
-                  <span className="block mt-3 text-[10px] font-extrabold text-on-surface-variant/40 uppercase tracking-widest font-[family-name:var(--font-label)]">
-                    &mdash; Strategy Log
-                  </span>
+                        <div className="grid grid-cols-3 gap-3">
+                          <div className="text-center">
+                            <p className="text-2xl font-extrabold font-[family-name:var(--font-headline)] text-on-surface">{turns}</p>
+                            <p className="text-[9px] font-bold uppercase tracking-widest text-on-surface/40 font-[family-name:var(--font-label)]">Turns</p>
+                          </div>
+                          <div className="text-center">
+                            <p className="text-2xl font-extrabold font-[family-name:var(--font-headline)] text-on-surface">{attempts}</p>
+                            <p className="text-[9px] font-bold uppercase tracking-widest text-on-surface/40 font-[family-name:var(--font-label)]">Attempts</p>
+                          </div>
+                          <div className="text-center">
+                            <p className="text-2xl font-extrabold font-[family-name:var(--font-headline)] text-on-surface">{passedAttempts}</p>
+                            <p className="text-[9px] font-bold uppercase tracking-widest text-on-surface/40 font-[family-name:var(--font-label)]">Passed</p>
+                          </div>
+                        </div>
+
+                        {/* Attempt progress bars */}
+                        <div className="space-y-2">
+                          {sim.attempts.map((attempt) => {
+                            const turnPct = Math.min(100, (attempt.turns.length / Math.max(1, turns)) * 100);
+                            return (
+                              <div key={attempt.attempt_id}>
+                                <div className="flex justify-between mb-0.5">
+                                  <span className="text-[9px] font-bold text-on-surface/50 font-[family-name:var(--font-label)]">
+                                    Attempt {attempt.attempt_id + 1}
+                                  </span>
+                                  <span className={`text-[9px] font-bold ${attempt.passed ? "text-primary" : "text-secondary"} font-[family-name:var(--font-label)]`}>
+                                    {attempt.passed ? "PASS" : "FAIL"} · {attempt.turns.length} turns
+                                  </span>
+                                </div>
+                                <div className="h-2 bg-on-surface/5 rounded-full overflow-hidden border border-on-surface/10">
+                                  <div className={`h-full rounded-full ${attempt.passed ? vc.bar : "bg-secondary/50"}`} style={{ width: `${turnPct}%` }} />
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+
+                        {/* Final plan snippet */}
+                        {sim.final_plan && sim.final_plan.steps.length > 0 && (
+                          <div className="bg-on-surface/[0.02] rounded-lg p-3 border border-on-surface/5">
+                            <p className="text-[9px] font-bold uppercase tracking-widest text-on-surface/40 font-[family-name:var(--font-label)] mb-2">Final Plan</p>
+                            {sim.final_plan.steps.slice(0, 3).map((step) => (
+                              <p key={step.step_number} className="text-xs text-on-surface/70 leading-relaxed">
+                                <span className="font-bold text-on-surface">{step.step_number}.</span> {step.action}
+                              </p>
+                            ))}
+                            {sim.final_plan.steps.length > 3 && (
+                              <p className="text-[10px] text-on-surface/40 mt-1">+{sim.final_plan.steps.length - 3} more steps</p>
+                            )}
+                          </div>
+                        )}
+
+                        {/* Failed carry-forward */}
+                        {sim.status === "failed" && sim.attempts.length > 0 && sim.attempts[sim.attempts.length - 1].carry_forward && (
+                          <div className="bg-secondary/5 rounded-lg p-3 border border-secondary/10">
+                            <p className="text-[9px] font-bold uppercase tracking-widest text-secondary font-[family-name:var(--font-label)] mb-1">Failure Reason</p>
+                            <p className="text-xs text-on-surface/70">
+                              {sim.attempts[sim.attempts.length - 1].carry_forward!.what_failed}
+                            </p>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
                 </div>
               </div>
 
-              {/* Seed Convergence Matrix */}
-              <div className="col-span-7 bg-surface-container-lowest border-2 border-on-surface/10 p-10 hand-drawn-border shadow-[4px_4px_0px_#312e29] flex flex-col">
-                <div className="flex justify-between items-center mb-8">
-                  <div>
-                    <h3 className="text-2xl font-extrabold text-on-surface font-[family-name:var(--font-headline)]">
-                      Scenario Results Matrix
-                    </h3>
-                    <p className="text-xs text-on-surface-variant font-bold uppercase tracking-widest font-[family-name:var(--font-label)]">
-                      Score by Adversarial Scenario
+              {/* ── Comparative Ranking ───────────────────────────────────── */}
+              {comparative && (
+                <div className="col-span-12 bg-surface-container-lowest border-2 border-on-surface/10 p-10 hand-drawn-border shadow-[4px_4px_0px_#312e29] flex flex-col gap-6">
+                  <div className="flex justify-between items-center">
+                    <div>
+                      <h3 className="text-2xl font-extrabold text-on-surface font-[family-name:var(--font-headline)]">
+                        Comparative Ranking
+                      </h3>
+                      <p className="text-xs text-on-surface-variant font-bold uppercase tracking-widest font-[family-name:var(--font-label)]">
+                        AI-Generated Strategy Comparison
+                      </p>
+                    </div>
+                    <div className="flex flex-col items-end">
+                      <span className="text-3xl font-extrabold text-primary font-[family-name:var(--font-headline)]">
+                        {comparative.ranked_approaches.length}
+                      </span>
+                      <span className="text-[9px] font-extrabold text-on-surface/30 uppercase tracking-widest font-[family-name:var(--font-label)]">
+                        Ranked Approaches
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="space-y-4">
+                    {comparative.ranked_approaches.map((ra, i) => {
+                      const vc = VARIANT_COLORS[i % VARIANT_COLORS.length];
+                      return (
+                        <div key={ra.variant_id} className="flex items-start gap-6 p-4 rounded-xl bg-on-surface/[0.02] border border-on-surface/5">
+                          <div className={`w-14 h-14 rounded-2xl flex items-center justify-center flex-shrink-0 ${vc.badge}`}>
+                            <span className="text-2xl font-extrabold font-[family-name:var(--font-headline)]">#{ra.rank}</span>
+                          </div>
+                          <div className="flex-1">
+                            <h4 className="text-lg font-bold font-[family-name:var(--font-headline)] text-on-surface mb-1">{ra.title}</h4>
+                            <p className="text-sm text-on-surface-variant leading-relaxed mb-2">{ra.rationale}</p>
+                            <div className="flex items-center gap-2">
+                              <span className="material-symbols-outlined text-sm text-primary">lightbulb</span>
+                              <span className="text-xs text-on-surface/60 italic">{ra.when_to_use}</span>
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  {comparative.common_failure_modes.length > 0 && (
+                    <div className="p-6 bg-secondary/5 rounded-xl border-2 border-secondary/10">
+                      <p className="text-[10px] font-bold uppercase tracking-widest text-secondary font-[family-name:var(--font-label)] mb-3">
+                        Common Failure Modes
+                      </p>
+                      <div className="space-y-2">
+                        {comparative.common_failure_modes.map((fm, i) => (
+                          <p key={i} className="text-xs text-on-surface/70 flex items-start gap-2">
+                            <span className="text-secondary mt-0.5">•</span>
+                            {fm}
+                          </p>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="p-6 bg-primary/5 rounded-xl border-2 border-primary/10">
+                    <p className="text-[10px] font-bold uppercase tracking-widest text-primary font-[family-name:var(--font-label)] mb-2">
+                      Recommended Next Experiment
+                    </p>
+                    <p className="text-sm text-on-surface leading-relaxed italic">
+                      &ldquo;{comparative.recommended_next_experiment}&rdquo;
                     </p>
                   </div>
-                  <div className="flex flex-col items-end">
-                    <span className="text-3xl font-extrabold text-primary font-[family-name:var(--font-headline)]">
-                      &alpha; = {stdScore != null ? stdScore.toFixed(3) : "—"}
-                    </span>
-                    <span className="text-[9px] font-extrabold text-on-surface/30 uppercase tracking-widest font-[family-name:var(--font-label)]">
-                      Volatility Index
-                    </span>
-                  </div>
                 </div>
+              )}
 
-                {trialResults.length > 0 ? (
-                  <div className="flex-1 space-y-4 overflow-y-auto custom-scrollbar">
-                    {trialResults.map((t, i) => (
-                      <div key={i} className="flex items-center gap-4">
-                        <div className="flex-1">
-                          <div className="flex justify-between items-center mb-1">
-                            <span className="text-[11px] font-bold text-on-surface font-[family-name:var(--font-label)]">
-                              {t.scenario_name}
-                            </span>
-                            <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full font-[family-name:var(--font-label)] ${t.passed ? "bg-primary/10 text-primary" : "bg-secondary/10 text-secondary"}`}>
-                              {t.passed ? "PASS" : "FAIL"} — {(t.score * 100).toFixed(1)}%
-                            </span>
-                          </div>
-                          <div className="h-3 bg-on-surface/5 rounded-full overflow-hidden border border-on-surface/10">
-                            <div
-                              className={`h-full rounded-full ${t.passed ? "bg-primary" : "bg-secondary/60"}`}
-                              style={{ width: `${Math.min(100, t.score * 100)}%` }}
-                            />
-                          </div>
-                          <div className="flex justify-between mt-1">
-                            <span className="text-[9px] text-on-surface/30 font-[family-name:var(--font-label)]">
-                              Rating: {t.final_rating.toFixed(2)} · Rank: #{t.final_rank}
-                            </span>
-                            <span className="text-[9px] text-on-surface/30 font-[family-name:var(--font-label)]">
-                              Revenue: ${t.final_revenue.toFixed(0)}
-                            </span>
-                          </div>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                ) : (
-                  <div className="flex-1 border-l-2 border-b-2 border-on-surface/20 relative mt-4 mx-6 mb-6 min-h-[200px]">
-                    <span className="absolute -left-14 top-1/2 -rotate-90 text-[9px] font-extrabold text-on-surface/30 uppercase tracking-[0.4em] whitespace-nowrap font-[family-name:var(--font-label)]">
-                      Risk Alpha
-                    </span>
-                    <span className="absolute -bottom-8 left-1/2 -translate-x-1/2 text-[9px] font-extrabold text-on-surface/30 uppercase tracking-[0.4em] whitespace-nowrap font-[family-name:var(--font-label)]">
-                      Convergence Coefficient
-                    </span>
-                    {scatterPoints.map((point, i) => (
-                      <div
-                        key={i}
-                        className="absolute rounded-full border-2"
-                        style={{
-                          left: `${point.x}%`,
-                          bottom: `${point.y}%`,
-                          width: 14,
-                          height: 14,
-                          borderColor: point.passed ? "var(--color-primary)" : "var(--color-secondary)",
-                          backgroundColor: point.passed
-                            ? "color-mix(in srgb, var(--color-primary) 20%, transparent)"
-                            : "color-mix(in srgb, var(--color-secondary) 20%, transparent)",
-                        }}
-                        title={point.name}
-                      />
-                    ))}
-                  </div>
-                )}
-              </div>
+              {/* ── Qualitative Summary ───────────────────────────────────── */}
+              {run?.qualSummary && (
+                <div className="col-span-12 bg-surface-container-lowest border-2 border-on-surface/10 p-10 hand-drawn-border shadow-[4px_4px_0px_#312e29]">
+                  <h3 className="text-2xl font-extrabold text-on-surface font-[family-name:var(--font-headline)] mb-4">
+                    Synthesis Summary
+                  </h3>
+                  <p className="text-sm text-on-surface-variant leading-relaxed whitespace-pre-wrap">
+                    {run.qualSummary}
+                  </p>
+                </div>
+              )}
             </div>
           )}
 
@@ -398,11 +445,11 @@ export default function AnalyticsPage() {
             <div className="flex gap-10">
               <span className="flex items-center gap-2">
                 <span className={`w-2 h-2 rounded-full ${hasData ? "bg-primary animate-pulse" : "bg-outline-variant"}`} />
-                {hasData ? `Nodes: ${totalExplored}` : "No Data"}
+                {hasData ? `Variants: ${simulations.length}` : "No Data"}
               </span>
               <span className="flex items-center gap-2">
                 <span className={`w-2 h-2 rounded-full ${hasData ? "bg-secondary" : "bg-outline-variant"}`} />
-                {hasData ? `Pruned: ${totalPruned}` : "Awaiting Run"}
+                {hasData ? `Turns: ${totalTurns}` : "Awaiting Run"}
               </span>
               <span className="flex items-center gap-2">
                 <span className="w-2 h-2 rounded-full bg-tertiary" />

@@ -17,25 +17,25 @@ export default function Home() {
                 Meridian
               </h1>
               <p className="text-lg text-on-secondary-container/80 leading-relaxed">
-                Monte Carlo Tree Search meets multi-agent dialogue.
-                Stress-test a thousand strategies, find the one that
-                holds up in the real world.
+                Multi-agent qualitative simulation engine.
+                Autonomous agents debate, challenge, and synthesize
+                strategies that hold up in the real world.
               </p>
               <div className="flex gap-4 mt-8">
                 <div className="bg-surface-container-lowest p-6 wobbly-2 shadow-sm inline-block">
                   <p className="font-[family-name:var(--font-label)] text-xs uppercase tracking-widest text-outline">
-                    Simulation Confidence
+                    Agent Collaboration
                   </p>
                   <p className="text-4xl font-[family-name:var(--font-headline)] font-extrabold text-primary">
-                    98.4%
+                    Real-Time
                   </p>
                 </div>
                 <div className="bg-surface-container-lowest p-6 wobbly-1 shadow-sm inline-block">
                   <p className="font-[family-name:var(--font-label)] text-xs uppercase tracking-widest text-outline">
-                    Strategy Branches
+                    Qualitative Depth
                   </p>
                   <p className="text-4xl font-[family-name:var(--font-headline)] font-extrabold text-tertiary">
-                    6 Scenarios
+                    Full Context
                   </p>
                 </div>
               </div>
@@ -61,14 +61,14 @@ export default function Home() {
                 },
                 {
                   step: "02",
-                  title: "MCTS explores strategy space",
-                  body: "Each strategy node is stress-tested under 6 adversarial scenarios — downturns, competitor surges, budget shocks.",
-                  icon: "account_tree",
+                  title: "Agents simulate & debate",
+                  body: "Autonomous agents with unique personalities and expertise collaborate, challenge assumptions, and explore complexities.",
+                  icon: "groups",
                 },
                 {
                   step: "03",
-                  title: "Get the robust plan",
-                  body: "See which strategies survive adversarial conditions with full dialogue simulation and scoring.",
+                  title: "Get synthesized insights",
+                  body: "Receive deeply worked-through qualitative results from agents who fully simulated the environment.",
                   icon: "verified",
                 },
               ].map(({ step, title, body, icon }) => (
@@ -109,7 +109,7 @@ export default function Home() {
               Launch Strategy Engine
             </Link>
             <p className="mt-4 font-[family-name:var(--font-label)] text-[10px] text-on-surface-variant uppercase tracking-widest">
-              MCTS + Ensemble Simulation
+              Multi-Agent Qualitative Simulation
             </p>
           </section>
 
@@ -125,18 +125,18 @@ export default function Home() {
             </div>
             <div className="bg-primary-container/30 p-6 rounded-xl hand-drawn-border -rotate-1 text-center">
               <p className="font-[family-name:var(--font-label)] text-[10px] text-primary uppercase font-bold mb-2">
-                Strategy Pruning
+                Agent Personalities
               </p>
               <p className="text-3xl font-extrabold text-on-primary-container tracking-tighter font-[family-name:var(--font-headline)]">
-                MCTS
+                Context-Aware
               </p>
             </div>
             <div className="bg-secondary-container/30 p-6 rounded-xl hand-drawn-border rotate-2 text-center border-2 border-secondary/20">
               <p className="font-[family-name:var(--font-label)] text-[10px] text-secondary uppercase font-bold mb-2">
-                Robustness Score
+                Qualitative Synthesis
               </p>
               <p className="text-3xl font-extrabold text-on-secondary-container tracking-tighter font-[family-name:var(--font-headline)]">
-                0 &ndash; 100
+                Deep Analysis
               </p>
             </div>
           </section>

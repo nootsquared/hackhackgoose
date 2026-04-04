@@ -8,7 +8,6 @@ const NAV_ITEMS = [
   { href: "/pond", icon: "science", label: "Strategy Pond" },
   { href: "/repository", icon: "flight_takeoff", label: "Migration" },
   { href: "/analytics", icon: "leaderboard", label: "Flock Analytics" },
-  { href: "/explorer", icon: "grid_view", label: "Nesting Nodes" },
 ];
 
 export default function Sidebar() {

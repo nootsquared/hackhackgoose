@@ -1,6 +1,6 @@
 /**
  * Client-side run store backed by localStorage.
- * Persists completed simulation runs across page loads.
+ * Persists completed qualitative simulation runs across page loads.
  */
 
 const STORE_KEY = "meridian_runs";
@@ -8,72 +8,78 @@ const MAX_STORED = 20;
 
 // ── Types ────────────────────────────────────────────────────────────────────
 
-export interface TrialResult {
-  scenario_name: string;
-  scenario_description: string;
-  score: number;
+export interface FinalPlanStep {
+  step_number: number;
+  action: string;
+  rationale: string;
+}
+
+export interface FinalPlanOutput {
+  steps: FinalPlanStep[];
+  risks: string[];
+  open_questions: string[];
+  grounding_citations: string[];
+}
+
+export interface DialogueTurn {
+  turn_id: number;
+  attempt_id: number;
+  speaker: string;
+  text: string;
+  timestamp: number;
+}
+
+export interface CarryForward {
+  what_failed: string;
+  constraints_violated: string[];
+  suggested_pivots: string[];
+}
+
+export interface SimAttemptTrace {
+  attempt_id: number;
+  turns: DialogueTurn[];
+  carry_forward: CarryForward | null;
   passed: boolean;
-  final_rating: number;
-  final_rank: number;
-  final_revenue: number;
 }
 
-export interface EnsembleResult {
-  mean_score: number;
-  std_score: number;
-  p_success: number;
-  floor_score: number;
-  ceiling_score: number;
-  robustness_index: number;
-  trial_results: TrialResult[];
+export interface VariantRunResult {
+  variant_id: string;
+  title: string;
+  status: "completed" | "failed";
+  attempts: SimAttemptTrace[];
+  final_plan: FinalPlanOutput | null;
 }
 
-export interface Action {
-  week: number;
-  type: string;
-  params: Record<string, unknown>;
+export interface RankedApproach {
+  variant_id: string;
+  title: string;
+  rank: number;
+  rationale: string;
+  when_to_use: string;
 }
 
-export interface BranchPlan {
-  branch_id: string;
-  parent_branch_id: string | null;
-  reasoning: string;
-  action_schedule: Action[];
+export interface ComparativeSummary {
+  ranked_approaches: RankedApproach[];
+  common_failure_modes: string[];
+  recommended_next_experiment: string;
 }
 
-export interface MCTSNode {
-  node_id: string;
-  parent_id: string | null;
-  depth: number;
-  branch_plan: BranchPlan;
-  strategy_summary: string;
-  ensemble_result: EnsembleResult | null;
-  visits: number;
-  total_ev: number;
-  children_ids: string[];
-  pruned: boolean;
-  prune_reason: string | null;
-}
-
-export interface MCTSRunResult {
+export interface QualitativeRunResult {
   run_id: string;
-  goal: string;
-  nodes: Record<string, MCTSNode>;
-  best_node_id: string | null;
-  recommendation: string | null;
-  robust_node_id: string | null;
-  upside_node_id: string | null;
-  total_nodes_explored: number;
-  total_nodes_pruned: number;
+  status: "running" | "completed" | "failed";
+  simulations: VariantRunResult[];
+  comparative_summary: ComparativeSummary | null;
+  attempts: SimAttemptTrace[];
+  final_plan: FinalPlanOutput | null;
 }
 
 export interface StoredRun {
-  id: string;              // MCTS run_id (or qual run_id if no MCTS)
+  id: string;
   timestamp: number;
-  scenario: string;        // The "target outcome" / scenario text
-  goal: string;            // The strategic objective (may be empty)
-  mctsResult: MCTSRunResult | null;
-  qualSummary: string;     // Last synthesis message from dialogue
+  scenario: string;
+  goal: string;
+  qualResult: QualitativeRunResult | null;
+  qualSummary: string;
 }
 
 // ── Read / write ─────────────────────────────────────────────────────────────
@@ -126,7 +132,7 @@ export function deleteRun(id: string): void {
   writeAll(readAll().filter((r) => r.id !== id));
 }
 
-/** Clear all runs. */
+/** Clear all runs (including stale legacy data). */
 export function clearRuns(): void {
   writeAll([]);
 }
