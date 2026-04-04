@@ -1,26 +1,293 @@
 @import "tailwindcss";
 
-:root {
-  --background: #ffffff;
-  --foreground: #171717;
-}
-
 @theme inline {
-  --color-background: var(--background);
-  --color-foreground: var(--foreground);
-  --font-sans: var(--font-geist-sans);
-  --font-mono: var(--font-geist-mono);
+  /* ── Cream / Black palette ─────────────────────────────────────── */
+  --color-cream:          #F5F0E8;
+  --color-cream-dim:      #EDE8DF;
+  --color-cream-deep:     #E3DDD4;
+  --color-ink:            #0D0B08;
+  --color-ink-soft:       #6B6460;
+  --color-ink-faint:      #B8B3AE;
+
+  --color-gold:           #8C6A3A;
+  --color-gold-light:     #C9913A;
+
+  /* ── Surface system (cream-based) ──────────────────────────────── */
+  --color-surface:                 #F5F0E8;
+  --color-surface-dim:             #EDE8DF;
+  --color-surface-bright:          #FAF7F2;
+  --color-surface-container:       #EDE8DF;
+  --color-surface-container-low:   #F2EDE5;
+  --color-surface-container-high:  #E3DDD4;
+  --color-surface-container-highest: #DAD4CB;
+  --color-surface-container-lowest:  #FFFFFF;
+
+  --color-on-surface:         #0D0B08;
+  --color-on-surface-variant: #6B6460;
+  --color-on-background:      #0D0B08;
+  --color-background:         #F5F0E8;
+
+  --color-outline:         #B8B3AE;
+  --color-outline-variant: #D8D3CB;
+
+  /* ── Accent (used for links, active states) ─────────────────────── */
+  --color-primary:            #0D0B08;
+  --color-primary-container:  #E3DDD4;
+  --color-on-primary:         #F5F0E8;
+  --color-on-primary-container: #0D0B08;
+
+  /* ── Legacy compatibility ───────────────────────────────────────── */
+  --color-secondary:            #6B6460;
+  --color-secondary-container:  #EDE8DF;
+  --color-on-secondary:         #F5F0E8;
+  --color-on-secondary-container: #0D0B08;
+
+  --color-tertiary:            #8C6A3A;
+  --color-tertiary-container:  #F0E8DC;
+  --color-on-tertiary:         #F5F0E8;
+  --color-on-tertiary-container: #3A2A10;
+
+  --color-error:            #8B2500;
+  --color-error-container:  #FFE5DF;
+  --color-on-error:         #F5F0E8;
+
+  --color-inverse-surface:    #0D0B08;
+  --color-inverse-on-surface: #B8B3AE;
+
+  /* ── Typography ─────────────────────────────────────────────────── */
+  --font-headline: "Plus Jakarta Sans", system-ui, sans-serif;
+  --font-body:     "Be Vietnam Pro", system-ui, sans-serif;
+  --font-label:    "Lexend", system-ui, sans-serif;
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
-  }
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
 }
 
 body {
-  background: var(--background);
-  color: var(--foreground);
-  font-family: Arial, Helvetica, sans-serif;
+  background: var(--color-surface);
+  color: var(--color-on-surface);
+  font-family: var(--font-body);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+/* ── Design System Utilities ─────────────────────────────────────── */
+
+.hand-drawn-border {
+  border-radius: 1.5rem 1.2rem 1.8rem 1.4rem;
+}
+
+.glass-cream {
+  background: rgba(245, 240, 232, 0.8);
+  backdrop-filter: blur(12px);
+}
+
+/* ── Landing Animations ──────────────────────────────────────────── */
+
+@keyframes marquee {
+  from { transform: translateX(0); }
+  to   { transform: translateX(-50%); }
+}
+
+/* Landing hero — 3 duplicate segments for seamless loop */
+@keyframes landing-marquee-scroll {
+  from {
+    transform: translateX(0);
+  }
+  to {
+    transform: translateX(-33.333333%);
+  }
+}
+
+@keyframes landing-marquee-sheen {
+  0% {
+    transform: translateX(-40%) skewX(-12deg);
+    opacity: 0;
+  }
+  15% {
+    opacity: 1;
+  }
+  85% {
+    opacity: 1;
+  }
+  100% {
+    transform: translateX(140%) skewX(-12deg);
+    opacity: 0;
+  }
+}
+
+.landing-marquee {
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  right: 0;
+  z-index: 2;
+  overflow: hidden;
+  padding: 0.85rem 0;
+  border-top: 1px solid rgba(140, 106, 58, 0.28);
+  background: linear-gradient(
+    180deg,
+    rgba(227, 221, 212, 0.65) 0%,
+    rgba(245, 240, 232, 0.97) 55%,
+    rgba(237, 232, 223, 0.99) 100%
+  );
+  box-shadow:
+    0 -1px 0 rgba(245, 240, 232, 0.9) inset,
+    0 -20px 48px -28px rgba(13, 11, 8, 0.12);
+}
+
+.landing-marquee__sheen {
+  position: absolute;
+  inset: 0;
+  width: 42%;
+  max-width: 420px;
+  background: linear-gradient(
+    105deg,
+    transparent 0%,
+    rgba(201, 145, 58, 0.12) 45%,
+    rgba(245, 240, 232, 0.35) 50%,
+    rgba(201, 145, 58, 0.1) 55%,
+    transparent 100%
+  );
+  animation: landing-marquee-sheen 7.5s ease-in-out infinite;
+  pointer-events: none;
+  mix-blend-mode: multiply;
+}
+
+.landing-marquee__track {
+  display: flex;
+  width: max-content;
+  white-space: nowrap;
+  animation: landing-marquee-scroll 52s linear infinite;
+  mask-image: linear-gradient(
+    90deg,
+    transparent 0%,
+    black 7%,
+    black 93%,
+    transparent 100%
+  );
+  -webkit-mask-image: linear-gradient(
+    90deg,
+    transparent 0%,
+    black 7%,
+    black 93%,
+    transparent 100%
+  );
+}
+
+.landing-marquee__segment {
+  display: inline-flex;
+  align-items: center;
+  gap: 1.35rem;
+  padding-right: 3.25rem;
+  flex-shrink: 0;
+  font-family: var(--font-label);
+  font-size: 0.52rem;
+  font-weight: 600;
+  letter-spacing: 0.34em;
+  text-transform: uppercase;
+  color: rgba(13, 11, 8, 0.42);
+}
+
+.landing-marquee__phrase {
+  background: linear-gradient(
+    90deg,
+    rgba(13, 11, 8, 0.38) 0%,
+    rgba(13, 11, 8, 0.58) 50%,
+    rgba(13, 11, 8, 0.38) 100%
+  );
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+.landing-marquee__dot {
+  font-size: 0.35rem;
+  color: rgba(140, 106, 58, 0.75);
+  letter-spacing: 0;
+  text-shadow: 0 0 12px rgba(201, 145, 58, 0.25);
+}
+
+@keyframes float-y {
+  0%, 100% { transform: translateY(0px); }
+  50%       { transform: translateY(-5px); }
+}
+
+@keyframes dash-flow {
+  to { stroke-dashoffset: -24; }
+}
+
+/* ── Scrollbar ───────────────────────────────────────────────────── */
+
+.custom-scrollbar::-webkit-scrollbar {
+  width: 4px;
+}
+.custom-scrollbar::-webkit-scrollbar-track {
+  background: transparent;
+}
+.custom-scrollbar::-webkit-scrollbar-thumb {
+  background: var(--color-outline);
+  border-radius: 4px;
+}
+
+/* ── Path Animations (used in app pages) ────────────────────────── */
+
+.path-active {
+  stroke-dasharray: 4;
+  animation: dash 20s linear infinite;
+}
+
+@keyframes dash {
+  to { stroke-dashoffset: -100; }
+}
+
+@keyframes pulse-fast {
+  0%, 100% { opacity: 1; }
+  50%       { opacity: 0.5; }
+}
+
+@keyframes spin {
+  from { transform: rotate(0deg); }
+  to   { transform: rotate(360deg); }
+}
+
+/* ── App shell utilities (pond, repository, analytics) ──────────── */
+
+.picnic-pattern {
+  background-image: repeating-linear-gradient(
+    45deg,
+    #E3DDD4 0,
+    #E3DDD4 1px,
+    transparent 0,
+    transparent 50%
+  );
+  background-size: 10px 10px;
+  opacity: 0.15;
+}
+
+.polaroid-shadow {
+  box-shadow: 0 10px 30px -5px rgba(13, 11, 8, 0.08);
+}
+
+.wobbly-1 {
+  border-radius: 1.5rem 1.2rem 1.7rem 1.3rem;
+  transform: rotate(-1deg);
+}
+
+.wobbly-2 {
+  border-radius: 1.3rem 1.6rem 1.2rem 1.8rem;
+  transform: rotate(1deg);
+}
+
+.checkered-pattern {
+  background-color: #E3DDD4;
+  background-image: linear-gradient(45deg, #D8D3CB 25%, transparent 25%),
+    linear-gradient(-45deg, #D8D3CB 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, #D8D3CB 75%),
+    linear-gradient(-45deg, transparent 75%, #D8D3CB 75%);
+  background-size: 20px 20px;
+  background-position: 0 0, 0 10px, 10px -10px, -10px 0px;
 }
