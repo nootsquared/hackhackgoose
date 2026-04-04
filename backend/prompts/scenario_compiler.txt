@@ -16,14 +16,14 @@ Return ONLY valid JSON with this exact structure — no prose, no markdown fence
     "<verbatim or closely paraphrased fact from the user input that agents must not contradict>"
   ],
   "success_rubric": "<one clear sentence describing what outcome means the goal has been reached, in the user's own terms>",
-  "max_turns": <integer between 10 and 30, scaled to complexity>,
-  "monitor_every_n": <integer between 3 and 8>,
+  "max_turns": <integer between 16 and 40, scaled to complexity>,
+  "monitor_every_n": <integer between 3 and 6>,
   "max_attempts": <integer between 2 and 4>
 }
 
 Rules:
 - Derive all actors from the input. Do not invent roles not implied by the text.
-- Include 2 to 5 actors. If the input implies only 2 parties, use 2.
+- Include 3 to 6 actors. Most situations benefit from at least 4 distinct voices — look for stakeholders, advisors, opponents, customers, or affected parties even if not explicitly named. Richer casts produce more realistic dialogues.
 - grounding_facts must only contain facts present in or directly inferable from the input. Mark anything uncertain as "possibly: ...".
 - success_rubric must reflect the user's stated goal, not a generic outcome.
 - Do not add any scenario-specific knowledge not present in the input.

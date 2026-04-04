@@ -126,7 +126,7 @@ def run_dialogue(
 
         response = client.messages.create(
             model=model,
-            max_tokens=300,
+            max_tokens=120,
             system=system_prompt,
             messages=messages,
             temperature=actor.temperature,

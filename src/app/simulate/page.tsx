@@ -1,393 +1,696 @@
 "use client";
 
 import { useRef, useState } from "react";
+import styles from "./styles.module.css";
 
 const API_BASE =
   process.env.NEXT_PUBLIC_QUAL_API_BASE ?? "http://127.0.0.1:8000";
 
-type RunStatus = "idle" | "running" | "done" | "error";
-type Mode = "mcts" | "qualitative";
+// ── Types ──────────────────────────────────────────────────────────────────
 
-interface LogEntry {
-  type: "info" | "node" | "score" | "prune" | "complete" | "error" | "turn" | "stage" | "monitor";
+type RunStatus = "idle" | "running" | "done" | "error";
+
+interface ChatMsg {
+  kind: "msg";
+  id: number;
+  speaker: string;
   text: string;
   ts: number;
 }
 
+interface SysItem {
+  kind: "sys";
+  id: number;
+  type: "stage" | "monitor" | "failed" | "synthesis" | "error" | "info";
+  text: string;
+  confidence?: number;
+  reached?: boolean;
+  ts: number;
+}
+
+type FeedItem = ChatMsg | SysItem;
+
+interface MCTSNodeData {
+  id: string;
+  depth: number;
+  summary: string;
+  score?: number;
+  floor?: number;
+  pSuccess?: number;
+  pruned?: boolean;
+  hasChildren?: boolean;
+}
+
+// ── Agent colour palette ───────────────────────────────────────────────────
+
+const PALETTE = [
+  { accent: "#60a5fa", dim: "rgba(96,165,250,0.12)" },
+  { accent: "#a78bfa", dim: "rgba(167,139,250,0.12)" },
+  { accent: "#34d399", dim: "rgba(52,211,153,0.12)" },
+  { accent: "#fbbf24", dim: "rgba(251,191,36,0.12)" },
+  { accent: "#f472b6", dim: "rgba(244,114,182,0.12)" },
+  { accent: "#22d3ee", dim: "rgba(34,211,238,0.12)" },
+  { accent: "#86efac", dim: "rgba(134,239,172,0.12)" },
+  { accent: "#fb923c", dim: "rgba(251,146,60,0.12)" },
+];
+
+function agentPalette(name: string, roster: string[]) {
+  const idx = roster.indexOf(name);
+  return PALETTE[Math.max(0, idx) % PALETTE.length];
+}
+
+function initials(name: string) {
+  return name
+    .split(/\s+/)
+    .slice(0, 2)
+    .map((w) => w[0])
+    .join("")
+    .toUpperCase();
+}
+
+function scoreColorClass(score: number) {
+  if (score >= 0.65) return styles.scoreBarEmerald;
+  if (score >= 0.38) return styles.scoreBarAmber;
+  return styles.scoreBarRose;
+}
+
+function scoreTextColor(score: number) {
+  if (score >= 0.65) return "#34d399";
+  if (score >= 0.38) return "#fbbf24";
+  return "#f87171";
+}
+
+// ── Sub-components ─────────────────────────────────────────────────────────
+
+function StatusChip({ label, status }: { label: string; status: RunStatus }) {
+  const cls = {
+    idle: styles.chipIdle,
+    running: styles.chipRunning,
+    done: styles.chipDone,
+    error: styles.chipError,
+  }[status];
+
+  return (
+    <div className={`${styles.chip} ${cls}`}>
+      <span
+        className={`${styles.chipDot} ${status === "running" ? styles.chipDotPulse : ""}`}
+      />
+      {label}
+      {status === "done" ? " · ✓" : status === "error" ? " · ✗" : ""}
+    </div>
+  );
+}
+
+function ScoreRow({
+  label,
+  value,
+  colorClass,
+  textColor,
+}: {
+  label: string;
+  value: number;
+  colorClass: string;
+  textColor: string;
+}) {
+  return (
+    <div className={styles.scoreRow}>
+      <span className={styles.scoreLabel}>{label}</span>
+      <div className={styles.scoreBar}>
+        <div
+          className={`${styles.scoreBarFill} ${colorClass}`}
+          style={{ width: `${value * 100}%` }}
+        />
+      </div>
+      <span className={styles.scoreValue} style={{ color: textColor }}>
+        {(value * 100).toFixed(0)}%
+      </span>
+    </div>
+  );
+}
+
+function NodeCard({ node }: { node: MCTSNodeData }) {
+  const hasScore = node.score !== undefined;
+  const cardCls = [
+    styles.nodeCard,
+    node.pruned ? styles.nodeCardPruned : "",
+    !node.pruned && hasScore && node.score! >= 0.55 ? styles.nodeCardGood : "",
+  ]
+    .filter(Boolean)
+    .join(" ");
+
+  return (
+    <div className={cardCls}>
+      <div className={styles.nodeHeader}>
+        <span className={styles.nodeDepthBadge}>D{node.depth}</span>
+        <span className={styles.nodeId}>{node.id.slice(0, 8)}</span>
+        {node.pruned && (
+          <span className={styles.nodePrunedBadge}>PRUNED</span>
+        )}
+        {node.hasChildren && !node.pruned && (
+          <span className={styles.nodeExpandedBadge}>EXPANDED</span>
+        )}
+      </div>
+
+      <div className={styles.nodeSummary}>
+        {node.summary.slice(0, 110)}
+        {node.summary.length > 110 ? "…" : ""}
+      </div>
+
+      {hasScore ? (
+        <div className={styles.nodeScores}>
+          <ScoreRow
+            label="EV"
+            value={node.score!}
+            colorClass={scoreColorClass(node.score!)}
+            textColor={scoreTextColor(node.score!)}
+          />
+          {node.floor !== undefined && (
+            <ScoreRow
+              label="Floor"
+              value={node.floor}
+              colorClass={scoreColorClass(node.floor)}
+              textColor={scoreTextColor(node.floor)}
+            />
+          )}
+          {node.pSuccess !== undefined && (
+            <ScoreRow
+              label="P(✓)"
+              value={node.pSuccess}
+              colorClass={styles.scoreBarViolet}
+              textColor="#a78bfa"
+            />
+          )}
+        </div>
+      ) : !node.pruned ? (
+        <div className={styles.waitingMsg} style={{ padding: "4px 0" }}>
+          <div className={styles.typingDots}>
+            <span />
+            <span />
+            <span />
+          </div>
+          <span style={{ fontSize: 11, color: "var(--text-dim)" }}>
+            Evaluating…
+          </span>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+// ── Main page ──────────────────────────────────────────────────────────────
+
 export default function SimulatePage() {
-  const [mode, setMode] = useState<Mode>("mcts");
+  // Form state
+  const [scenario, setScenario] = useState("");
+  const [goal, setGoal] = useState("");
+  const [budget, setBudget] = useState(6);
 
-  // MCTS
-  const [mctsGoal, setMctsGoal] = useState("");
-  const [mctsSeed, setMctsSeed] = useState("");
-  const [mctsBudget, setMctsBudget] = useState(6);
-  const [mctsStatus, setMctsStatus] = useState<RunStatus>("idle");
-  const [mctsLog, setMctsLog] = useState<LogEntry[]>([]);
-  const mctsLogRef = useRef<HTMLDivElement>(null);
-
-  // Qualitative
-  const [qualSeed, setQualSeed] = useState("");
+  // Run status
+  const [overallStatus, setOverallStatus] = useState<RunStatus>("idle");
   const [qualStatus, setQualStatus] = useState<RunStatus>("idle");
-  const [qualLog, setQualLog] = useState<LogEntry[]>([]);
-  const qualLogRef = useRef<HTMLDivElement>(null);
+  const [mctsStatus, setMctsStatus] = useState<RunStatus>("idle");
 
-  function appendLog(
-    setter: React.Dispatch<React.SetStateAction<LogEntry[]>>,
-    ref: React.RefObject<HTMLDivElement | null>,
-    entry: LogEntry
-  ) {
-    setter((prev) => [...prev, entry]);
+  // Dialogue feed — interleaved messages + system events, chronological
+  const [feed, setFeed] = useState<FeedItem[]>([]);
+  const [agentRoster, setAgentRoster] = useState<string[]>([]);
+  const feedRef = useRef<HTMLDivElement>(null);
+
+  // MCTS state
+  const [nodes, setNodes] = useState<MCTSNodeData[]>([]);
+  const [recommendation, setRecommendation] = useState("");
+  const nodesRef = useRef<HTMLDivElement>(null);
+
+  // Refs for closure-safe done-checks
+  const qualDoneRef = useRef(false);
+  const mctsDoneRef = useRef(false);
+  const goalRef = useRef("");
+  const feedIdRef = useRef(0);
+
+  function nextId() {
+    return ++feedIdRef.current;
+  }
+
+  function scrollToBottom(ref: React.RefObject<HTMLDivElement | null>) {
     setTimeout(() => {
       if (ref.current) ref.current.scrollTop = ref.current.scrollHeight;
-    }, 30);
+    }, 40);
   }
 
-  // ---------------------------------------------------------------------------
-  // MCTS run
-  // ---------------------------------------------------------------------------
+  function pushFeed(item: FeedItem) {
+    setFeed((prev) => [...prev, item]);
+    scrollToBottom(feedRef);
+  }
 
-  async function startMctsRun() {
-    if (!mctsGoal.trim() || !mctsSeed.trim()) return;
-    setMctsStatus("running");
-    setMctsLog([]);
+  function addMsg(speaker: string, text: string) {
+    setAgentRoster((prev) =>
+      prev.includes(speaker) ? prev : [...prev, speaker]
+    );
+    pushFeed({ kind: "msg", id: nextId(), speaker, text, ts: Date.now() });
+  }
 
-    const add = (entry: LogEntry) => appendLog(setMctsLog, mctsLogRef, entry);
+  function addSys(
+    type: SysItem["type"],
+    text: string,
+    extra?: Partial<Pick<SysItem, "confidence" | "reached">>
+  ) {
+    pushFeed({
+      kind: "sys",
+      id: nextId(),
+      type,
+      text,
+      ts: Date.now(),
+      ...extra,
+    });
+  }
 
-    let runId: string;
-    try {
-      add({ type: "info", text: `Connecting to ${API_BASE}…`, ts: Date.now() });
-      const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 8000);
-      const res = await fetch(`${API_BASE}/runs`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ goal: mctsGoal, seed: mctsSeed, budget: mctsBudget }),
-        signal: controller.signal,
-      });
-      clearTimeout(timeout);
-      if (!res.ok) throw new Error(`HTTP ${res.status}: ${await res.text()}`);
-      const data = await res.json();
-      runId = data.run_id;
-      add({ type: "info", text: `Run started — ID: ${runId}`, ts: Date.now() });
-    } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : String(err);
-      add({ type: "error", text: `Failed to start: ${msg}`, ts: Date.now() });
-      add({ type: "error", text: `Is the backend running? Check: ${API_BASE}/health`, ts: Date.now() });
-      setMctsStatus("error");
-      return;
+  function markDone(which: "qual" | "mcts") {
+    if (which === "qual") qualDoneRef.current = true;
+    if (which === "mcts") mctsDoneRef.current = true;
+    const goalSet = goalRef.current.trim().length > 0;
+    if (qualDoneRef.current && (!goalSet || mctsDoneRef.current)) {
+      setOverallStatus("done");
     }
-
-    add({ type: "info", text: `Opening stream…`, ts: Date.now() });
-    const evtSource = new EventSource(`${API_BASE}/runs/${runId}/stream`);
-
-    evtSource.onopen = () => {
-      add({ type: "info", text: `Stream connected.`, ts: Date.now() });
-    };
-
-    evtSource.onmessage = (e) => {
-      const ev = JSON.parse(e.data);
-
-      if (ev.event === "mcts_start") {
-        add({ type: "info", text: `Search started — budget: ${ev.budget} nodes`, ts: ev.timestamp });
-      } else if (ev.event === "node_explored") {
-        add({ type: "node", text: `[Node] ${ev.node_id.slice(0, 8)} · depth ${ev.depth} — ${ev.strategy_summary.slice(0, 80)}…`, ts: ev.timestamp });
-      } else if (ev.event === "ensemble_complete") {
-        add({ type: "score", text: `[Score] ${ev.node_id.slice(0, 8)} · EV=${ev.mean_score.toFixed(3)} floor=${ev.floor_score.toFixed(3)} p=${(ev.p_success * 100).toFixed(0)}% robust=${ev.robustness_index.toFixed(3)}`, ts: ev.timestamp });
-      } else if (ev.event === "node_pruned") {
-        add({ type: "prune", text: `[Pruned] ${ev.node_id.slice(0, 8)} — ${ev.reason}`, ts: ev.timestamp });
-      } else if (ev.event === "mcts_expand") {
-        add({ type: "info", text: `[Expand] ${ev.parent_node_id.slice(0, 8)} → ${ev.num_children} children`, ts: ev.timestamp });
-      } else if (ev.event === "mcts_complete") {
-        evtSource.close();
-        add({ type: "complete", text: `[Done] explored=${ev.total_nodes_explored} pruned=${ev.total_nodes_pruned} best=${ev.best_node_id?.slice(0, 8) ?? "none"}`, ts: ev.timestamp });
-        if (ev.recommendation) {
-          add({ type: "complete", text: `[Recommendation] ${ev.recommendation}`, ts: ev.timestamp });
-        }
-        setMctsStatus("done");
-      }
-    };
-
-    evtSource.onerror = () => {
-      evtSource.close();
-      add({ type: "error", text: `Stream error — connection lost.`, ts: Date.now() });
-      setMctsStatus("error");
-    };
   }
 
-  // ---------------------------------------------------------------------------
-  // Qualitative run
-  // ---------------------------------------------------------------------------
+  // ── Start both runs ───────────────────────────────────────────────────
 
-  async function startQualRun() {
-    if (!qualSeed.trim()) return;
+  function startSimulation() {
+    if (!scenario.trim()) return;
+
+    goalRef.current = goal;
+    qualDoneRef.current = false;
+    mctsDoneRef.current = false;
+
+    setOverallStatus("running");
     setQualStatus("running");
-    setQualLog([]);
+    setMctsStatus("idle");
+    setFeed([]);
+    setAgentRoster([]);
+    setNodes([]);
+    setRecommendation("");
 
-    const add = (entry: LogEntry) => appendLog(setQualLog, qualLogRef, entry);
+    launchDialogue();
+    if (goal.trim()) {
+      setMctsStatus("running");
+      launchMcts();
+    }
+  }
 
-    let runId: string;
+  // ── Dialogue (qualitative) ────────────────────────────────────────────
+
+  async function launchDialogue() {
     try {
-      add({ type: "info", text: `Connecting to ${API_BASE}…`, ts: Date.now() });
-      const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 8000);
       const res = await fetch(`${API_BASE}/qualitative/runs`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ raw_text: qualSeed }),
-        signal: controller.signal,
+        body: JSON.stringify({ raw_text: scenario }),
       });
-      clearTimeout(timeout);
-      if (!res.ok) throw new Error(`HTTP ${res.status}: ${await res.text()}`);
-      const data = await res.json();
-      runId = data.run_id;
-      add({ type: "info", text: `Run started — ID: ${runId}`, ts: Date.now() });
-    } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : String(err);
-      add({ type: "error", text: `Failed to start: ${msg}`, ts: Date.now() });
-      add({ type: "error", text: `Is the backend running? Check: ${API_BASE}/health`, ts: Date.now() });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const { run_id } = await res.json();
+
+      const es = new EventSource(
+        `${API_BASE}/qualitative/runs/${run_id}/stream`
+      );
+
+      es.onmessage = (e) => {
+        const ev = JSON.parse(e.data);
+
+        if (ev.event === "turn") {
+          addMsg(ev.speaker, ev.text);
+        } else if (ev.event === "stage") {
+          // Skip the generic dialogue_start and monitor check stage events
+          if (ev.stage !== "dialogue_start" && ev.stage !== "monitor") {
+            addSys("stage", ev.message);
+          }
+        } else if (ev.event === "monitor") {
+          addSys("monitor", ev.reason, {
+            confidence: ev.confidence,
+            reached: ev.reached,
+          });
+        } else if (ev.event === "attempt_failed") {
+          addSys("failed", ev.what_failed ?? "Attempt failed — retrying…");
+        } else if (ev.event === "synthesis") {
+          addSys("synthesis", ev.message);
+        } else if (ev.event === "complete") {
+          es.close();
+          setQualStatus("done");
+          markDone("qual");
+        }
+      };
+
+      es.onerror = () => {
+        es.close();
+        addSys("error", "Dialogue stream disconnected.");
+        setQualStatus("error");
+        setOverallStatus("error");
+      };
+    } catch (err) {
+      addSys(
+        "error",
+        err instanceof Error ? err.message : "Failed to start dialogue"
+      );
       setQualStatus("error");
-      return;
+      setOverallStatus("error");
     }
-
-    add({ type: "info", text: `Opening stream…`, ts: Date.now() });
-    const evtSource = new EventSource(`${API_BASE}/qualitative/runs/${runId}/stream`);
-
-    evtSource.onopen = () => {
-      add({ type: "info", text: `Stream connected. Waiting for events…`, ts: Date.now() });
-    };
-
-    evtSource.onmessage = (e) => {
-      const ev = JSON.parse(e.data);
-
-      if (ev.event === "turn") {
-        add({ type: "turn", text: `[${ev.speaker}] ${ev.text}`, ts: ev.timestamp });
-      } else if (ev.event === "stage") {
-        add({ type: "stage", text: `[Stage: ${ev.stage}] ${ev.message}`, ts: ev.timestamp });
-      } else if (ev.event === "monitor") {
-        add({ type: "monitor", text: `[Monitor] reached=${ev.reached} confidence=${(ev.confidence * 100).toFixed(0)}% — ${ev.reason}`, ts: ev.timestamp });
-      } else if (ev.event === "attempt_failed") {
-        add({ type: "error", text: `[Attempt ${ev.attempt_id} failed] ${ev.what_failed}`, ts: ev.timestamp });
-      } else if (ev.event === "synthesis") {
-        add({ type: "complete", text: `[Synthesis] ${ev.message}`, ts: ev.timestamp });
-      } else if (ev.event === "complete") {
-        evtSource.close();
-        add({ type: "complete", text: `[Done] run_id=${ev.run_id}`, ts: ev.timestamp });
-        setQualStatus("done");
-      }
-    };
-
-    evtSource.onerror = (e) => {
-      evtSource.close();
-      add({ type: "error", text: `Stream error — connection lost (${JSON.stringify(e)})`, ts: Date.now() });
-      setQualStatus("error");
-    };
   }
 
-  const logColor: Record<LogEntry["type"], string> = {
-    info: "#94a3b8",
-    node: "#60a5fa",
-    score: "#34d399",
-    prune: "#f87171",
-    complete: "#a78bfa",
-    error: "#f87171",
-    turn: "#e2e8f0",
-    stage: "#fbbf24",
-    monitor: "#34d399",
-  };
+  // ── MCTS (strategy search) ────────────────────────────────────────────
+
+  async function launchMcts() {
+    try {
+      const res = await fetch(`${API_BASE}/runs`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ goal, seed: scenario, budget }),
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const { run_id } = await res.json();
+
+      const es = new EventSource(`${API_BASE}/runs/${run_id}/stream`);
+
+      es.onmessage = (e) => {
+        const ev = JSON.parse(e.data);
+
+        if (ev.event === "node_explored") {
+          setNodes((prev) => [
+            ...prev,
+            { id: ev.node_id, depth: ev.depth, summary: ev.strategy_summary },
+          ]);
+          scrollToBottom(nodesRef);
+        } else if (ev.event === "ensemble_complete") {
+          setNodes((prev) =>
+            prev.map((n) =>
+              n.id === ev.node_id
+                ? {
+                    ...n,
+                    score: ev.mean_score,
+                    floor: ev.floor_score,
+                    pSuccess: ev.p_success,
+                  }
+                : n
+            )
+          );
+        } else if (ev.event === "node_pruned") {
+          setNodes((prev) =>
+            prev.map((n) =>
+              n.id === ev.node_id ? { ...n, pruned: true } : n
+            )
+          );
+        } else if (ev.event === "mcts_expand") {
+          setNodes((prev) =>
+            prev.map((n) =>
+              n.id === ev.parent_node_id ? { ...n, hasChildren: true } : n
+            )
+          );
+        } else if (ev.event === "mcts_complete") {
+          es.close();
+          if (ev.recommendation) setRecommendation(ev.recommendation);
+          setMctsStatus("done");
+          markDone("mcts");
+        }
+      };
+
+      es.onerror = () => {
+        es.close();
+        setMctsStatus("error");
+      };
+    } catch {
+      setMctsStatus("error");
+    }
+  }
+
+  // ── Reset ─────────────────────────────────────────────────────────────
+
+  function reset() {
+    setOverallStatus("idle");
+    setQualStatus("idle");
+    setMctsStatus("idle");
+    setFeed([]);
+    setAgentRoster([]);
+    setNodes([]);
+    setRecommendation("");
+  }
+
+  // ── Derived ───────────────────────────────────────────────────────────
+
+  const isIdle = overallStatus === "idle";
+  const hasGoal = goal.trim().length > 0;
+  const msgCount = feed.filter((f) => f.kind === "msg").length;
+
+  // ── Render ────────────────────────────────────────────────────────────
 
   return (
-    <div style={{ backgroundColor: "#0b0f1a", minHeight: "100vh", color: "#e2e8f0", fontFamily: "monospace" }}>
-      {/* Header */}
-      <div style={{ borderBottom: "1px solid #1e293b", padding: "12px 24px", display: "flex", alignItems: "center", gap: 16 }}>
-        <span style={{ color: "#10b981", fontWeight: "bold", letterSpacing: 4, fontSize: 14 }}>STRATEGOS</span>
-        <div style={{ marginLeft: "auto", display: "flex", gap: 8 }}>
-          {(["mcts", "qualitative"] as Mode[]).map((m) => (
-            <button
-              key={m}
-              onClick={() => setMode(m)}
-              style={{
-                padding: "6px 14px",
-                borderRadius: 6,
-                border: "1px solid #1e293b",
-                background: mode === m ? "#1e293b" : "transparent",
-                color: mode === m ? "#60a5fa" : "#64748b",
-                cursor: "pointer",
-                fontSize: 12,
-              }}
-            >
-              {m === "mcts" ? "Strategy Search" : "Dialogue Sim"}
-            </button>
-          ))}
+    <div className={styles.app}>
+      {/* ── Header ── */}
+      <header className={styles.header}>
+        <div className={styles.brand}>
+          <div className={styles.brandMark}>S</div>
+          <span className={styles.brandName}>Strategos</span>
+          <span className={styles.brandSep} />
+          <span className={styles.brandSub}>Simulation Engine</span>
         </div>
-      </div>
 
-      <div style={{ maxWidth: 900, margin: "0 auto", padding: "24px 16px" }}>
-        {mode === "mcts" && (
-          <div>
-            <h2 style={{ color: "#60a5fa", fontSize: 14, marginBottom: 16 }}>MCTS Strategy Search</h2>
+        {!isIdle && (
+          <div className={styles.headerRight}>
+            <div className={styles.statusChips}>
+              <StatusChip label="Dialogue" status={qualStatus} />
+              {hasGoal && (
+                <StatusChip label="Strategy" status={mctsStatus} />
+              )}
+            </div>
+            <button className={styles.resetBtn} onClick={reset}>
+              ← New
+            </button>
+          </div>
+        )}
+      </header>
 
-            {/* Inputs */}
-            <div style={{ display: "grid", gap: 12, marginBottom: 16 }}>
-              <div>
-                <label style={{ fontSize: 11, color: "#64748b", display: "block", marginBottom: 4 }}>OBJECTIVE</label>
+      {/* ── Idle hero ── */}
+      {isIdle && (
+        <main className={styles.hero}>
+          <div className={styles.heroContent}>
+            <div className={styles.heroTitle}>
+              <h1>
+                What scenario would you
+                <br />
+                like to simulate?
+              </h1>
+              <p>
+                Describe any business, negotiation, or strategic situation. The
+                engine runs a live multi-agent dialogue and optional strategy
+                tree search — simultaneously.
+              </p>
+            </div>
+
+            <div className={styles.formGrid}>
+              <div className={styles.field}>
+                <label className={styles.fieldLabel}>
+                  Scenario Description
+                </label>
                 <textarea
-                  rows={2}
-                  style={{ width: "100%", background: "#0f172a", border: "1px solid #1e293b", color: "#e2e8f0", padding: "8px 10px", borderRadius: 6, fontSize: 13, resize: "vertical", boxSizing: "border-box" }}
-                  placeholder="Become the top-rated restaurant in downtown…"
-                  value={mctsGoal}
-                  onChange={(e) => setMctsGoal(e.target.value)}
-                  disabled={mctsStatus === "running"}
+                  className={styles.fieldTextarea}
+                  rows={4}
+                  placeholder="e.g. A restaurant with a 3.2-star rating wants to become the top-rated spot in their city within 12 weeks. They have an $8k budget, 15 competitors, and strong foot traffic but mediocre online reviews…"
+                  value={scenario}
+                  onChange={(e) => setScenario(e.target.value)}
                 />
               </div>
-              <div>
-                <label style={{ fontSize: 11, color: "#64748b", display: "block", marginBottom: 4 }}>MARKET CONTEXT</label>
-                <textarea
-                  rows={3}
-                  style={{ width: "100%", background: "#0f172a", border: "1px solid #1e293b", color: "#e2e8f0", padding: "8px 10px", borderRadius: 6, fontSize: 13, resize: "vertical", boxSizing: "border-box" }}
-                  placeholder="We have 15 competitors, current rating 3.2, budget $8k…"
-                  value={mctsSeed}
-                  onChange={(e) => setMctsSeed(e.target.value)}
-                  disabled={mctsStatus === "running"}
-                />
-              </div>
-              <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
-                <div>
-                  <label style={{ fontSize: 11, color: "#64748b", display: "block", marginBottom: 4 }}>BUDGET (nodes)</label>
+
+              <div className={styles.formRow}>
+                <div className={styles.field}>
+                  <label className={styles.fieldLabel}>
+                    Strategic Objective
+                    <span className={styles.fieldOptional}>
+                      optional · enables strategy search
+                    </span>
+                  </label>
                   <input
-                    type="number"
-                    min={2}
-                    max={30}
-                    style={{ background: "#0f172a", border: "1px solid #1e293b", color: "#e2e8f0", padding: "6px 10px", borderRadius: 6, fontSize: 13, width: 80 }}
-                    value={mctsBudget}
-                    onChange={(e) => setMctsBudget(Number(e.target.value))}
-                    disabled={mctsStatus === "running"}
+                    className={styles.fieldInput}
+                    type="text"
+                    placeholder="Reach 4.5★ and #1 rank within 12 weeks"
+                    value={goal}
+                    onChange={(e) => setGoal(e.target.value)}
                   />
                 </div>
-                <button
-                  onClick={startMctsRun}
-                  disabled={mctsStatus === "running" || !mctsGoal.trim() || !mctsSeed.trim()}
-                  style={{
-                    marginTop: 16,
-                    padding: "8px 20px",
-                    background: mctsStatus === "running" ? "#1e3a2f" : "#065f46",
-                    color: "#a7f3d0",
-                    border: "1px solid #10b981",
-                    borderRadius: 6,
-                    cursor: mctsStatus === "running" ? "not-allowed" : "pointer",
-                    fontSize: 13,
-                    fontWeight: "bold",
-                    opacity: (!mctsGoal.trim() || !mctsSeed.trim()) ? 0.4 : 1,
-                  }}
-                >
-                  {mctsStatus === "running" ? "◈ Running…" : "▶ Run MCTS"}
-                </button>
-                {mctsStatus === "done" && <span style={{ color: "#34d399", fontSize: 13 }}>✓ Complete</span>}
-                {mctsStatus === "error" && <span style={{ color: "#f87171", fontSize: 13 }}>✗ Error</span>}
-              </div>
-            </div>
 
-            {/* Log */}
-            <div style={{ fontSize: 11, color: "#475569", marginBottom: 6 }}>
-              LIVE LOG — {mctsLog.length} events
-            </div>
-            <div
-              ref={mctsLogRef}
-              style={{
-                background: "#070a13",
-                border: "1px solid #1e293b",
-                borderRadius: 8,
-                padding: "12px 14px",
-                height: 420,
-                overflowY: "auto",
-                display: "flex",
-                flexDirection: "column",
-                gap: 4,
-              }}
-            >
-              {mctsLog.length === 0 ? (
-                <span style={{ color: "#334155", fontSize: 12 }}>Events will stream here once you run MCTS…</span>
-              ) : (
-                mctsLog.map((entry, i) => (
-                  <div key={i} style={{ fontSize: 12, color: logColor[entry.type], lineHeight: 1.5, wordBreak: "break-word" }}>
-                    {entry.text}
+                {hasGoal && (
+                  <div className={styles.budgetField}>
+                    <label className={styles.fieldLabel}>Budget</label>
+                    <div className={styles.budgetRow}>
+                      <input
+                        type="range"
+                        className={styles.budgetSlider}
+                        min={2}
+                        max={20}
+                        value={budget}
+                        onChange={(e) => setBudget(Number(e.target.value))}
+                      />
+                      <span className={styles.budgetVal}>{budget}</span>
+                    </div>
                   </div>
-                ))
-              )}
-            </div>
-          </div>
-        )}
-
-        {mode === "qualitative" && (
-          <div>
-            <h2 style={{ color: "#818cf8", fontSize: 14, marginBottom: 16 }}>Dialogue Simulation</h2>
-
-            {/* Inputs */}
-            <div style={{ display: "grid", gap: 12, marginBottom: 16 }}>
-              <div>
-                <label style={{ fontSize: 11, color: "#64748b", display: "block", marginBottom: 4 }}>SCENARIO</label>
-                <textarea
-                  rows={5}
-                  style={{ width: "100%", background: "#0f172a", border: "1px solid #1e293b", color: "#e2e8f0", padding: "8px 10px", borderRadius: 6, fontSize: 13, resize: "vertical", boxSizing: "border-box" }}
-                  placeholder="Describe the situation, parties involved, and desired outcome…"
-                  value={qualSeed}
-                  onChange={(e) => setQualSeed(e.target.value)}
-                  disabled={qualStatus === "running"}
-                />
-              </div>
-              <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
-                <button
-                  onClick={startQualRun}
-                  disabled={qualStatus === "running" || !qualSeed.trim()}
-                  style={{
-                    padding: "8px 20px",
-                    background: qualStatus === "running" ? "#1e1a3f" : "#1e1b4b",
-                    color: "#c7d2fe",
-                    border: "1px solid #4f46e5",
-                    borderRadius: 6,
-                    cursor: qualStatus === "running" ? "not-allowed" : "pointer",
-                    fontSize: 13,
-                    fontWeight: "bold",
-                    opacity: !qualSeed.trim() ? 0.4 : 1,
-                  }}
-                >
-                  {qualStatus === "running" ? "◈ Simulating…" : "▶ Run Dialogue Sim"}
-                </button>
-                {qualStatus === "done" && <span style={{ color: "#34d399", fontSize: 13 }}>✓ Complete</span>}
-                {qualStatus === "error" && <span style={{ color: "#f87171", fontSize: 13 }}>✗ Error</span>}
+                )}
               </div>
             </div>
 
-            {/* Log */}
-            <div style={{ fontSize: 11, color: "#475569", marginBottom: 6 }}>
-              LIVE LOG — {qualLog.length} events
-            </div>
-            <div
-              ref={qualLogRef}
-              style={{
-                background: "#070a13",
-                border: "1px solid #1e293b",
-                borderRadius: 8,
-                padding: "12px 14px",
-                height: 420,
-                overflowY: "auto",
-                display: "flex",
-                flexDirection: "column",
-                gap: 4,
-              }}
+            <button
+              className={styles.runBtn}
+              onClick={startSimulation}
+              disabled={!scenario.trim()}
             >
-              {qualLog.length === 0 ? (
-                <span style={{ color: "#334155", fontSize: 12 }}>Events will stream here once you run the dialogue simulation…</span>
-              ) : (
-                qualLog.map((entry, i) => (
-                  <div key={i} style={{ fontSize: 12, color: logColor[entry.type], lineHeight: 1.5, wordBreak: "break-word" }}>
-                    {entry.text}
-                  </div>
-                ))
-              )}
-            </div>
+              <span className={styles.runBtnIcon}>▶</span>
+              Run Simulation
+            </button>
           </div>
-        )}
-      </div>
+        </main>
+      )}
+
+      {/* ── Running / done output ── */}
+      {!isIdle && (
+        <div className={styles.outputWrapper}>
+          <div className={styles.contextBar}>
+            <span className={styles.contextText}>{scenario}</span>
+          </div>
+
+          <div
+            className={`${styles.outputGrid} ${hasGoal ? styles.outputGridSplit : styles.outputGridFull}`}
+          >
+            {/* ── Dialogue panel ── */}
+            <div
+              className={`${styles.panel} ${hasGoal ? styles.dialoguePanelBorder : ""}`}
+            >
+              <div className={styles.panelHeader}>
+                <span
+                  className={`${styles.panelIcon} ${styles.panelIconBlue}`}
+                >
+                  ◉
+                </span>
+                <span className={styles.panelTitle}>Agent Dialogue</span>
+                <span className={styles.panelCount}>
+                  {msgCount} {msgCount === 1 ? "turn" : "turns"}
+                </span>
+              </div>
+
+              <div className={styles.chatArea} ref={feedRef}>
+                {feed.length === 0 && qualStatus === "running" && (
+                  <div className={styles.waitingMsg}>
+                    <div className={styles.typingDots}>
+                      <span />
+                      <span />
+                      <span />
+                    </div>
+                    <span>Agents initializing…</span>
+                  </div>
+                )}
+
+                {feed.map((item) => {
+                  if (item.kind === "msg") {
+                    const pal = agentPalette(item.speaker, agentRoster);
+                    return (
+                      <div
+                        key={item.id}
+                        className={styles.chatMessage}
+                        style={
+                          {
+                            "--accent": pal.accent,
+                            "--dim": pal.dim,
+                          } as React.CSSProperties
+                        }
+                      >
+                        <div className={styles.agentBadge}>
+                          {initials(item.speaker)}
+                        </div>
+                        <div className={styles.messageBody}>
+                          <div className={styles.messageSpeaker}>
+                            {item.speaker}
+                          </div>
+                          <div className={styles.messageText}>{item.text}</div>
+                        </div>
+                      </div>
+                    );
+                  }
+
+                  const s = item as SysItem;
+
+                  if (s.type === "synthesis") {
+                    return (
+                      <div key={s.id} className={styles.synthesisCard}>
+                        <div className={styles.synthesisLabel}>Synthesis</div>
+                        <div className={styles.synthesisText}>{s.text}</div>
+                      </div>
+                    );
+                  }
+
+                  const sysCls = {
+                    stage: styles.sysStage,
+                    monitor: styles.sysMonitor,
+                    failed: styles.sysFailed,
+                    synthesis: styles.sysComplete,
+                    error: styles.sysError,
+                    info: styles.sysInfo,
+                  }[s.type];
+
+                  return (
+                    <div
+                      key={s.id}
+                      className={`${styles.sysEvent} ${sysCls}`}
+                    >
+                      {s.type === "monitor" && s.confidence !== undefined && (
+                        <div className={styles.monitorBar}>
+                          <div
+                            className={styles.monitorFill}
+                            style={{ width: `${s.confidence * 100}%` }}
+                          />
+                        </div>
+                      )}
+                      {s.text}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* ── Strategy panel ── */}
+            {hasGoal && (
+              <div className={styles.panel}>
+                <div className={styles.panelHeader}>
+                  <span
+                    className={`${styles.panelIcon} ${styles.panelIconViolet}`}
+                  >
+                    ⬡
+                  </span>
+                  <span className={styles.panelTitle}>Strategy Search</span>
+                  <span className={styles.panelCount}>
+                    {nodes.length} {nodes.length === 1 ? "node" : "nodes"}
+                  </span>
+                </div>
+
+                <div className={styles.nodesArea} ref={nodesRef}>
+                  {nodes.length === 0 && mctsStatus === "running" && (
+                    <div className={styles.waitingMsg}>
+                      <div className={styles.typingDots}>
+                        <span />
+                        <span />
+                        <span />
+                      </div>
+                      <span>Building strategy tree…</span>
+                    </div>
+                  )}
+                  {nodes.map((node) => (
+                    <NodeCard key={node.id} node={node} />
+                  ))}
+                </div>
+
+                {recommendation && (
+                  <div className={styles.recommendation}>
+                    <div className={styles.recLabel}>Recommendation</div>
+                    <div className={styles.recText}>{recommendation}</div>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
     </div>
   );
 }
