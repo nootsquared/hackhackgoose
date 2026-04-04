@@ -1,0 +1,4 @@
+# Local / CI: simulation stack and tests (not installed on Vercel).
+-r requirements.txt
+torch
+pytest

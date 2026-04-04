@@ -1,9 +1,7 @@
 anthropic
 pydantic
 python-dotenv
-torch
 requests
 fastapi
 uvicorn[standard]
-pytest
 psycopg2-binary
