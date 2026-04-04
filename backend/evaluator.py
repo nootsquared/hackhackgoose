@@ -16,12 +16,8 @@ _BACKEND = os.path.dirname(os.path.abspath(__file__))
 if _BACKEND not in sys.path:
     sys.path.insert(0, _BACKEND)
 
-import anthropic
-from dotenv import load_dotenv
-
+from llm_config import get_anthropic_client, get_anthropic_model, get_max_tokens
 from schemas import BranchPlan, EvalResult, TickSnapshot, WorldConfig
-
-load_dotenv()
 
 _PROMPT_PATH = os.path.join(os.path.dirname(__file__), "prompts", "evaluator.txt")
 
@@ -64,10 +60,10 @@ def evaluate_branch(
     with open(_PROMPT_PATH) as fh:
         system_prompt = fh.read()
 
-    client = anthropic.Anthropic()
+    client = get_anthropic_client()
     message = client.messages.create(
-        model="claude-sonnet-4-5",
-        max_tokens=1024,
+        model=get_anthropic_model(),
+        max_tokens=get_max_tokens(),
         system=system_prompt,
         messages=[{"role": "user", "content": json.dumps(payload)}],
     )

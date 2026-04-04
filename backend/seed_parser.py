@@ -1,9 +1,9 @@
 import json
 import os
 
-import anthropic
 from dotenv import load_dotenv
 
+from llm_config import get_anthropic_client, get_anthropic_model, get_max_tokens
 from schemas import InitialConditions
 
 load_dotenv()
@@ -38,17 +38,34 @@ Schema fields:
 Infer reasonable values for anything not explicitly stated. Return ONLY the JSON object."""
 
 
+def _strip_fences(text: str) -> str:
+    """Remove markdown code fences if the model wraps its JSON response."""
+    text = text.strip()
+    if text.startswith("```"):
+        lines = text.splitlines()
+        inner = lines[1:] if len(lines) > 1 else lines
+        if inner and inner[-1].strip() == "```":
+            inner = inner[:-1]
+        text = "\n".join(inner).strip()
+    return text
+
+
 def parse_seed(seed: str) -> InitialConditions:
-    client = anthropic.Anthropic(api_key=os.environ["ANTHROPIC_API_KEY"])
+    client = get_anthropic_client()
 
     message = client.messages.create(
-        model="claude-sonnet-4-5",
-        max_tokens=1024,
+        model=get_anthropic_model(),
+        max_tokens=get_max_tokens(),
         system=SYSTEM_PROMPT,
         messages=[{"role": "user", "content": f"SEED:\n{seed}"}],
     )
 
-    raw = message.content[0].text.strip()
+    raw = _strip_fences(message.content[0].text)
+    if not raw:
+        raise ValueError(
+            f"LLM returned empty content for seed parsing. "
+            f"stop_reason={message.stop_reason}"
+        )
     data = json.loads(raw)
     conditions = InitialConditions(**data)
 
